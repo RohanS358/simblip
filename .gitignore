@@ -34,3 +34,4 @@ image copy 2.png
 public/third-party-licenses.txt
 public/vendor/wllama/
 .cache/
+/.playwright-mcp/
