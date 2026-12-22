@@ -270,9 +270,9 @@ async function readPhotoFile(file: File, note: string, onProgress?: ProgressFn):
       if (r.success) return { text: clip(readingText(r.data)), reading: r.data }
     }
   } catch {
-    // fall through to OCR
+    // fall through to the on-device reader, then OCR
   }
-  return extractImage(file, onProgress)
+  return extractImageSeen(file, onProgress)
 }
 
 // ── Plain text ──────────────────────────────────────────────────────────────
@@ -325,7 +325,8 @@ export async function extractFileText(
       case 'webp':
       case 'gif':
       case 'bmp':
-        return await extractImageSeen(file, onProgress)
+        // Local Gemma (text + figure, structured for the recipes) → on-device Florence-2 → Tesseract OCR.
+        return await readPhotoFile(file, note, onProgress)
       default:
         return { text: '', warning: `${ext(file.name).toUpperCase()} files are not supported.` }
     }
