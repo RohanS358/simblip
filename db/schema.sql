@@ -514,3 +514,11 @@ create index if not exists simblip_submissions_institution_idx   on simblip_subm
 create index if not exists simblip_announcements_institution_idx on simblip_announcements (institution_id);
 create index if not exists simblip_profiles_email_lower_idx      on simblip_profiles (lower(email));
 create index if not exists simblip_session_files_created_idx     on simblip_session_files (created_at);
+
+-- ── 006 · R2 file bytes (see db/migrations/006-r2-file-bytes.sql) ────────
+alter table simblip_file_blobs add column if not exists r2_key text;
+alter table simblip_file_blobs alter column data drop not null;
+do $$ begin
+  alter table simblip_file_blobs
+    add constraint simblip_file_blobs_has_bytes check (data is not null or r2_key is not null);
+exception when duplicate_object then null; end $$;

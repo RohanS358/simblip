@@ -116,10 +116,19 @@ export async function getFile(fileId: string): Promise<Blob | null> {
   const token = getAccessToken()
   if (!token) return null
   try {
-    const res = await fetch(`/api/storage/${fileId}`, { headers: { Authorization: `Bearer ${token}` } })
+    let res = await fetch(`/api/storage/${fileId}`, {
+      headers: { Authorization: `Bearer ${token}`, 'X-Want-Url': '1' },
+    })
     if (!res.ok) {
       if (res.status === 404) missingFileIds.set(fileId, Date.now())
       return null
+    }
+    // Bytes in R2: the route answers with a short-lived signed link, fetched
+    // directly (and WITHOUT our bearer token — R2 rejects two kinds of auth).
+    if (res.headers.get('X-Storage-Url')) {
+      const { url } = (await res.json()) as { url: string }
+      res = await fetch(url)
+      if (!res.ok) return null
     }
     missingFileIds.delete(fileId)
     const blob = await res.blob()

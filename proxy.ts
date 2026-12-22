@@ -25,9 +25,11 @@ function buildCsp(nonce: string) {
     // API for token verification and directly to blob storage for the bytes
     // themselves — both origins are outside 'self' by design (that's the
     // whole point of client-direct upload, see upload-url/route.ts's comment).
+    // *.r2.cloudflarestorage.com: stored files are read straight from R2 via
+    // signed links (app/api/storage/[id]/route.ts, lib/server/r2.ts).
     // cdn.jsdelivr.net: tesseract.js fetches its OCR worker, wasm core and English model from there on the first photographed
     // question of a session (lib/ai/attachments.ts). Without it every screenshot attachment fails with "Failed to fetch".
-    `connect-src 'self' blob: https://cdn.jsdelivr.net https://vercel.com https://*.public.blob.vercel-storage.com https://huggingface.co https://*.huggingface.co https://*.hf.co http://127.0.0.1:* ws://127.0.0.1:* ws://localhost:*`,
+    `connect-src 'self' blob: https://cdn.jsdelivr.net https://vercel.com https://*.public.blob.vercel-storage.com https://*.r2.cloudflarestorage.com https://huggingface.co https://*.huggingface.co https://*.hf.co http://127.0.0.1:* ws://127.0.0.1:* ws://localhost:*`,
     `worker-src 'self' blob:`,
     `media-src 'self' blob:`,
     `manifest-src 'self'`,

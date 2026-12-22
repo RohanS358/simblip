@@ -5,8 +5,10 @@ import { bearerClaims } from '@/lib/server/auth'
 import { cacheInvalidate, redisConfigured } from '@/lib/server/redis'
 import { QuotaExceededError, assertFits, lockOwner } from '@/lib/server/quota'
 import { PROJECT_QUOTA_BYTES } from '@/lib/storage/quota'
+import { deleteObjects, fileKey, presign, putObject, r2Configured } from '@/lib/server/r2'
 
-// Durable file storage — bytes live in Postgres (simblip_file_blobs), scoped
+// Durable file storage — bytes live in R2 when it is configured (lib/server/r2.ts),
+// otherwise in Postgres (simblip_file_blobs). Either way scoped
 // to the caller's own manifest row, counted against the account's 150 MB
 // project quota (lib/server/quota.ts). A file only gets here when the user
 // opted it into cloud sync; everything else stays in the device's OPFS.
@@ -40,8 +42,9 @@ export async function GET(req: Request, { params }: Params) {
       return new NextResponse(null, { status: 304, headers: { ETag: inm, 'Cache-Control': 'private, no-cache' } })
     }
   }
-  const rows = await q<{ data: Buffer; mime: string; name: string; sha256: string }>(
-    `select b.data, m.mime, m.name, m.sha256
+  // r2_key is only read once R2 is configured (migration 006 must run first).
+  const rows = await q<{ data: Buffer | null; mime: string; name: string; sha256: string; r2_key?: string | null }>(
+    `select b.data, m.mime, m.name, m.sha256${r2Configured ? ', b.r2_key' : ''}
        from simblip_file_blobs b join simblip_file_manifest m on m.id = b.id
       where b.id = $1 and m.owner_id = $2`,
     [id, claims.sub]
@@ -49,10 +52,27 @@ export async function GET(req: Request, { params }: Params) {
   if (!rows[0]) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   const { mime, name, sha256 } = rows[0]
   const active = ACTIVE_TYPES.test(mime)
+  const disposition = `${active ? 'attachment' : 'inline'}; filename="${encodeURIComponent(name)}"`
+  // Bytes in R2: hand out a 5-minute signed link instead of streaming them
+  // through this function. The disposition/type are signed into the link, so
+  // an active type still only ever downloads. lib/storage/manager.ts asks for
+  // the link as JSON (X-Want-Url) and fetches it without our Authorization
+  // header — R2 refuses a request carrying two kinds of auth. Anything else
+  // gets a plain redirect.
+  if (rows[0].r2_key) {
+    const link = presign('GET', rows[0].r2_key, 300, {
+      'response-content-type': active ? 'application/octet-stream' : mime || 'application/octet-stream',
+      'response-content-disposition': disposition,
+    })
+    const h = { 'Cache-Control': 'private, no-store', ...(sha256 ? { ETag: `"${sha256}"` } : {}) }
+    if (req.headers.get('x-want-url')) return NextResponse.json({ url: link }, { headers: { ...h, 'X-Storage-Url': '1' } })
+    return NextResponse.redirect(link, { status: 302, headers: h })
+  }
+  if (!rows[0].data) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   return new NextResponse(new Uint8Array(rows[0].data), {
     headers: {
       'Content-Type': active ? 'application/octet-stream' : mime || 'application/octet-stream',
-      'Content-Disposition': `${active ? 'attachment' : 'inline'}; filename="${encodeURIComponent(name)}"`,
+      'Content-Disposition': disposition,
       // Never sniff a stored upload into something executable, and if it is
       // ever opened directly, give it no scripts and no origin.
       'X-Content-Type-Options': 'nosniff',
@@ -118,11 +138,26 @@ export async function PUT(req: Request, { params }: Params) {
          where simblip_file_manifest.owner_id = $2`,
         [id, claims.sub, claims.inst, name, mime, buf.byteLength, sha256]
       )
-      await query(
-        `insert into simblip_file_blobs (id, data, size_bytes) values ($1, $2, $3)
-         on conflict (id) do update set data = excluded.data, size_bytes = excluded.size_bytes`,
-        [id, buf, buf.byteLength]
-      )
+      if (r2Configured) {
+        // Inside the transaction, after the quota check: a failed upload rolls
+        // the manifest back with it. The key is owner-prefixed, so a known id
+        // can never reach another account's object.
+        // ponytail: an R2 write followed by a failed COMMIT leaves an orphan
+        // object; sweep files/<owner>/ against the manifest if that ever matters.
+        const key = fileKey(claims.sub, id)
+        await putObject(key, buf, mime)
+        await query(
+          `insert into simblip_file_blobs (id, data, r2_key, size_bytes) values ($1, null, $2, $3)
+           on conflict (id) do update set data = null, r2_key = excluded.r2_key, size_bytes = excluded.size_bytes`,
+          [id, key, buf.byteLength]
+        )
+      } else {
+        await query(
+          `insert into simblip_file_blobs (id, data, size_bytes) values ($1, $2, $3)
+           on conflict (id) do update set data = excluded.data, size_bytes = excluded.size_bytes`,
+          [id, buf, buf.byteLength]
+        )
+      }
       return { ok: true, size: buf.byteLength, deduped: false }
     })
     if ('forbidden' in out) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -142,6 +177,7 @@ export async function DELETE(req: Request, { params }: Params) {
   if (!claims) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { id } = await params
   await q('delete from simblip_file_manifest where id = $1 and owner_id = $2', [id, claims.sub])
+  if (r2Configured) await deleteObjects([fileKey(claims.sub, id)])
   if (redisConfigured) await cacheInvalidate('file_manifest', claims.sub, claims.inst).catch(() => {})
   return NextResponse.json({ ok: true }) // idempotent — cascades to simblip_file_blobs
 }
