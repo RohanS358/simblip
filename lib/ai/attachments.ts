@@ -10,8 +10,9 @@
 // uploaded anywhere, and a 20MB PDF crossing the wire to be read and thrown
 // away would be pure waste.
 //
-// IMAGES are the honest limit. A text-only model cannot see one, so we OCR
-// it: a photographed exam question becomes the question, which is the common
+// IMAGES: on a device with a real GPU, Florence-2 (lib/ai/browser-vision.ts) describes
+// the picture and reads its text. Elsewhere a text-only model cannot see one,
+// so we OCR it: a photographed exam question becomes the question, which is the common
 // case for a student. A circuit diagram or a graph yields little or nothing,
 // and the caller is told so rather than silently sending an empty string.
 
@@ -32,6 +33,8 @@ export type ProgressFn = (phase: string, progress: number) => void
 
 export interface ExtractResult {
   text: string
+  /** Set for a photo the vision model read: the structured question, from which a recipe draws the diagram. */
+  reading?: import('@/lib/ai/question-diagram').Reading
   /** Set when there is nothing useful to send — an image with no legible
    *  text, an encrypted PDF, a corrupt file. Shown to the user; never
    *  silently swallowed. */
@@ -216,6 +219,62 @@ async function extractImage(file: File, onProgress?: ProgressFn): Promise<Extrac
   }
 }
 
+/** Vision model on devices with a real GPU (describes diagrams AND reads
+ *  text); OCR everywhere else, and whenever vision fails. */
+async function extractImageSeen(file: File, onProgress?: ProgressFn): Promise<ExtractResult> {
+  const { visionAvailable, seeImage } = await import('./browser-vision')
+  if (await visionAvailable()) {
+    try {
+      const text = await seeImage(file, onProgress)
+      if (text) return { text: clip(text) }
+    } catch (e) {
+      console.warn('[vision] falling back to OCR:', e)
+    }
+  }
+  return extractImage(file, onProgress)
+}
+
+// ── Photos: the local vision model first, OCR when it is not there ──────────
+
+/** Longest side sent to the vision model. Enough to read a printed question and its figure; keeps the request well under
+ *  the 2 MB body cap of ai-server/. */
+const PHOTO_MAX_PX = 1600
+
+async function photoDataUrl(file: File): Promise<string> {
+  const bmp = await createImageBitmap(file)
+  const k = Math.min(1, PHOTO_MAX_PX / Math.max(bmp.width, bmp.height))
+  const c = document.createElement('canvas')
+  c.width = Math.round(bmp.width * k)
+  c.height = Math.round(bmp.height * k)
+  const ctx = c.getContext('2d')!
+  ctx.fillStyle = '#fff' // a transparent screenshot would otherwise turn black as JPEG
+  ctx.fillRect(0, 0, c.width, c.height)
+  ctx.drawImage(bmp, 0, 0, c.width, c.height)
+  bmp.close()
+  return c.toDataURL('image/jpeg', 0.85)
+}
+
+/** Read a photographed question — text AND figure — with the local vision model. Falls back to OCR (text only) when the
+ *  model is unreachable, so a photo always yields something. */
+async function readPhotoFile(file: File, note: string, onProgress?: ProgressFn): Promise<ExtractResult> {
+  try {
+    onProgress?.('reading the photo', 0)
+    const res = await fetch('/api/ai/vision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image: await photoDataUrl(file), note }),
+    })
+    if (res.ok) {
+      const { readingSchema, readingText } = await import('@/lib/ai/question-diagram')
+      const r = readingSchema.safeParse(await res.json())
+      if (r.success) return { text: clip(readingText(r.data)), reading: r.data }
+    }
+  } catch {
+    // fall through to OCR
+  }
+  return extractImage(file, onProgress)
+}
+
 // ── Plain text ──────────────────────────────────────────────────────────────
 
 async function extractText(file: File): Promise<ExtractResult> {
@@ -241,7 +300,9 @@ export function isSupported(file: File): boolean {
  *  a chat that silently ignores the file they just attached. */
 export async function extractFileText(
   file: File,
-  onProgress?: ProgressFn
+  onProgress?: ProgressFn,
+  /** What the user has typed so far — helps the vision model know which part of a photo is the question. */
+  note = ''
 ): Promise<ExtractResult> {
   try {
     switch (ext(file.name)) {
@@ -264,7 +325,7 @@ export async function extractFileText(
       case 'webp':
       case 'gif':
       case 'bmp':
-        return await extractImage(file, onProgress)
+        return await extractImageSeen(file, onProgress)
       default:
         return { text: '', warning: `${ext(file.name).toUpperCase()} files are not supported.` }
     }
