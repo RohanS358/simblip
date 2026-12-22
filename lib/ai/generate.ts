@@ -328,6 +328,9 @@ export async function generateSimScript(
      *  system prompt plus k full scripts of input, so k is the single biggest
      *  compute dial in the pipeline and it should be measured, not assumed. */
     shots?: number
+    /** Repair rounds after the first attempt. Defaults to MAX_REPAIRS; a scene that only ACCOMPANIES an answer gets
+     *  fewer, because each round is a full generation the student waits through. */
+    repairs?: number
   } = {}
 ): Promise<GenerateResult> {
   const generator = opts.generator ?? (await pickGenerator())
@@ -342,7 +345,7 @@ export async function generateSimScript(
   let lastScript = ''
   let lastErrors: string[] = []
 
-  for (let attempt = 1; attempt <= MAX_REPAIRS + 1; attempt++) {
+  for (let attempt = 1; attempt <= (opts.repairs ?? MAX_REPAIRS) + 1; attempt++) {
     // Examples go only to the first attempt. A repair turn already carries
     // the script being fixed, and re-showing four unrelated scenes invites
     // the model to redesign rather than repair.

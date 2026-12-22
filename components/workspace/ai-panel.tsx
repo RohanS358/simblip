@@ -484,6 +484,8 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
             .slice(-6)
             .map((t) => ({ prompt: t.prompt, answer: t.answer, script: t.script })),
           pageContext: buildPageContext(pageId),
+          // Take the answer as soon as it is written; its simulation follows as a `scene` event.
+          sceneAfter: true,
         }
         await streamAi(request, controller.signal, (ev) => {
           if (ev.event === 'intent') {
@@ -500,8 +502,17 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
           } else if (ev.event === 'tool') {
             steps.push(ev.data)
             patchTurn(turnId, { toolSteps: [...steps] })
+          } else if (ev.event === 'scene') {
+            // The simulation for an answer already shown.
+            patchTurn(turnId, { script: ev.data.script ?? '', message: ev.data.message })
+            if (auto && ev.data.script && pageId) {
+              const spot = placeAnswerAndScene(null, true, viewportBounds(pageId)).scene
+              if (spot) runScript(ev.data.script, turnId, spot)
+            }
           } else if (ev.event === 'done') {
             const data = ev.data
+            // The answer is complete; the scene is still building. Free the box so the next question can be asked.
+            if (data.sceneComing && abortRef.current === controller) setBusy(false)
             if (data.editPlan) {
               // A plan is a PROPOSAL. It is verified but not applied — the user
               // confirms it below, and applying re-verifies against the page as
@@ -551,8 +562,11 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
           })
         }
       } finally {
-        abortRef.current = null
-        setBusy(false)
+        // Only if no newer request has started (one can, while this turn's scene was still building).
+        if (abortRef.current === controller) {
+          abortRef.current = null
+          setBusy(false)
+        }
       }
     },
     [busy, addTurn, patchTurn, pageId, auto, model, runScript, attachments, useContext, teacher]

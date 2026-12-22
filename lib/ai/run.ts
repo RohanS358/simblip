@@ -41,6 +41,9 @@ export const aiRequestSchema = z.object({
   tool: z.object({ name: z.string().max(60), args: z.record(z.string(), z.unknown()) }).optional(),
   /** A photographed question, already read by the vision model (lib/ai/vision.ts). Its diagram is drawn by a recipe. */
   reading: readingSchema.optional(),
+  /** The caller can take the answer first and its simulation as a later `scene` event (the chat panel). Without it the
+   *  one `done` carries both, as before. */
+  sceneAfter: z.boolean().optional(),
   /** Bypass the generation cache. Development only. */
   nocache: z.boolean().optional(),
   pageContext: z
@@ -90,6 +93,8 @@ export type AiEvent =
   | { event: 'token'; data: string }
   | { event: 'tool'; data: ToolStep }
   | { event: 'done'; data: AiResponse }
+  /** After a `done` with sceneComing: the simulation that goes with the answer, or why there is none. */
+  | { event: 'scene'; data: { script?: string; message: string } }
 
 export interface ToolStep {
   name: string
@@ -227,8 +232,8 @@ export async function runAi(req: AiRequest, deps: RunDeps): Promise<void> {
     explain(userPrompt, { generator: await deps.explain(), onToken, systemPrompt: EXPLAIN_SYSTEM_PROMPT, names: req.pageNames })
   // An exact recipe diagram beats a model-written one: the photo's reading first, then the request's own words.
   const recipe = (req.reading ? diagramFor(req.reading) : null) ?? recipeFor(req.prompt)
-  const runScript = async (onToken?: (c: string) => void) =>
-    recipe ? { script: recipe, attempts: 1 } : generateSimScript(userPrompt, { systemPrompt: system, shots: req.shots, generator: await deps.script(), onToken })
+  const runScript = async (onToken?: (c: string) => void, repairs?: number) =>
+    recipe ? { script: recipe, attempts: 1 } : generateSimScript(userPrompt, { systemPrompt: system, shots: req.shots, generator: await deps.script(), onToken, repairs })
 
   try {
     if (req.rawSystem) {
@@ -291,10 +296,23 @@ export async function runAi(req: AiRequest, deps: RunDeps): Promise<void> {
       // Explanation first: it is the answer, and it streams, so the user reads
       // while the scene is still being built.
       const answer = await runExplain(tok)
+      // The answer is what the student asked for; a model-written scene can take several generations. Hand the answer
+      // over now and send the scene after it, rather than holding the answer back until the scene is done or failed.
+      if (req.sceneAfter && !recipe) {
+        done({ message: 'Answered — building a simulation to go with it…', answer: answer.markdown, blocks: answer.blocks, sceneComing: true })
+        try {
+          const built = await runScript(undefined, 1)
+          emit({ event: 'scene', data: { script: built.script, message: 'Answered, and built a simulation to go with it.' } })
+        } catch (e) {
+          emit({ event: 'scene', data: { message: `Answered. (The simulation didn't build: ${e instanceof Error ? e.message.split('\n')[0] : String(e)})` } })
+        }
+        return
+      }
       let script: string | undefined
       let sceneError: string | undefined
       try {
-        script = (await runScript()).script
+        // A scene accompanying an answer gets one repair, not two: it is the bonus, and each round is a full generation.
+        script = (await runScript(undefined, 1)).script
       } catch (e) {
         // A scene is the bonus here, not the deliverable. Losing it must never
         // cost the user a correct derivation — but say WHY it was lost.

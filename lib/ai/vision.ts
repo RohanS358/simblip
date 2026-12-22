@@ -6,6 +6,7 @@
 // schema, which lib/ai/question-diagram.ts turns into an exact diagram. Server only: it talks to Ollama.
 
 import { readingSchema, TOPICS, type Reading } from '@/lib/ai/question-diagram'
+import { prewarm } from '@/lib/ai/generate'
 
 const OLLAMA_HOST = process.env.OLLAMA_HOST ?? 'http://localhost:11434'
 const VISION_MODEL = process.env.OLLAMA_VISION_MODEL ?? 'gemma4:e4b'
@@ -47,6 +48,9 @@ export async function readPhoto(imageB64: string, note: string): Promise<Reading
         model: VISION_MODEL,
         stream: false,
         think: false,
+        // gemma4:e4b (9.6 GB) is bigger than an 8 GB card: loading it evicts the chat models. Release it as soon as the
+        // photo is read, and the chat models are re-warmed below, so the question that follows a photo starts warm.
+        keep_alive: 0,
         format: FORMAT,
         options: { temperature: 0 },
         messages: [
@@ -63,6 +67,7 @@ export async function readPhoto(imageB64: string, note: string): Promise<Reading
     const json = raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)
     const parsed = readingSchema.safeParse(JSON.parse(json || '{}'))
     if (!parsed.success || !parsed.data.question.trim()) throw new VisionUnavailableError('the vision model could not read this photo')
+    void prewarm()
     return parsed.data
   } catch (e) {
     if (e instanceof VisionUnavailableError) throw e

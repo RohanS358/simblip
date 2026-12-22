@@ -137,6 +137,10 @@ export function createServer(cfg) {
           out.messages = [{ role: 'system', content: alias.system }, ...(lastUser ? [lastUser] : [])]
         }
         if (alias && out.think === undefined && alias.think !== undefined) out.think = alias.think
+        // The app sizes num_ctx for the prompt IT built (~3.5k tokens of SimScript card). An alias that swaps in its own
+        // short system prompt makes that size wrong: on an 8 GB card the scene model then spilled 68% onto the CPU. Such
+        // an alias may pin its own num_ctx.
+        if (alias?.system && alias.options?.num_ctx) out.options.num_ctx = alias.options.num_ctx
 
         const ac = new AbortController()
         res.on('close', () => { if (!res.writableEnded) ac.abort() }) // client left → free the GPU

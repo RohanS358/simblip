@@ -23,6 +23,8 @@ export const answerBlockSchema = z.object({
 export const aiResponseSchema = z.object({
   /** Plain-language rationale shown next to the confirm button. */
   message: z.string(),
+  /** A simulation is still being built for this answer; it follows as a separate `scene` event. */
+  sceneComing: z.boolean().optional(),
   /** Verified SimScript, ready to execute. Absent when generation failed. */
   script: z.string().optional(),
   /** A written answer — derivation, numerical or short note — as Markdown.
