@@ -68,7 +68,7 @@ import { useWorkspaceStore, ownerPageOf, findPageMeta } from '@/lib/store/worksp
 import { HexColorSwatchPicker } from './hex-color-swatch-picker'
 import { usePageSwatches, EMPTY_SWATCHES } from '@/lib/store/page-swatches'
 import { useImagePalette } from '@/lib/color/use-image-palette'
-import { parseSeries, GRAPH_COLORS, type GraphSeries } from '@/components/objects/graph'
+import { parseSeries, GRAPH_COLORS, type GraphSeries } from '@/components/objects/graph-series'
 import { FILLS } from '@/components/objects/text'
 import { TEXT_COLORS, TEXT_SIZES, TEXT_FONTS, TEXT_FONT_LABELS, FONT_GROUPS, TEXT_WEIGHTS, resolveSizePx, type MarkKind } from '@/lib/text/marks'
 import { Editor } from '@tiptap/react'
@@ -82,7 +82,7 @@ import {
   CHART_TYPES,
   type ChartType,
   type Series as ChartDataSeries,
-} from '@/components/objects/chart'
+} from '@/components/objects/chart-series'
 import { isBody } from '@/lib/behaviors/registry'
 import { specsForGeometry, behaviorSpec, NO_BEHAVIOR_KINDS } from '@/lib/behaviors/registry'
 import { runEngine } from '@/lib/steplab/registry'

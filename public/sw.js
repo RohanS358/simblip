@@ -4,6 +4,11 @@
 // in localStorage / the self-hosted Postgres gateway (/api/pg), not here.
 
 const CACHE = 'simblip-v1'
+// Content-hashed build output: a URL here never changes meaning, so it is
+// served cache-first and written once — not re-fetched and re-copied into
+// Cache Storage on every page load like everything else.
+// ponytail: grows by one build's chunks per deploy; prune by build id if it matters.
+const STATIC = 'simblip-static-v1'
 
 self.addEventListener('install', () => self.skipWaiting())
 
@@ -11,7 +16,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE && k !== STATIC).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   )
 })
@@ -21,6 +26,22 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url)
   if (request.method !== 'GET' || url.origin !== location.origin) return
   if (url.pathname.startsWith('/api/')) return
+
+  if (url.pathname.startsWith('/_next/static/')) {
+    event.respondWith(
+      caches.open(STATIC).then((cache) =>
+        cache.match(request).then(
+          (hit) =>
+            hit ??
+            fetch(request).then((response) => {
+              if (response.ok) cache.put(request, response.clone()).catch(() => {})
+              return response
+            })
+        )
+      )
+    )
+    return
+  }
 
   event.respondWith(
     fetch(request)

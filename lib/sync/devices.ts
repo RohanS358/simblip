@@ -19,6 +19,7 @@ import { getAccessToken, useAuthStore } from '@/lib/auth/store'
 import * as db from '@/lib/data/db'
 
 const DEVICE_ID_KEY = 'simblip-device-id'
+const HIDDEN_BEAT_MS = 60_000
 const HEARTBEAT_MS = 15_000 // 15 seconds for fast presence responsiveness
 export const FRESH_WINDOW_MS = 3 * 60_000 // 3 minutes online window
 
@@ -146,10 +147,12 @@ export async function performHeartbeat() {
   const profile = useAuthStore.getState().profile
   if (!profile || profile.role === 'board') return
   try {
-    await touch(profile.id, profile.institution_id)
-    await refreshDevices(profile.id)
-    const { pullPendingFiles } = await import('@/lib/sync/device-file-sync')
-    await pullPendingFiles()
+    // Independent reads/writes: one round trip of latency per tick, not three.
+    await Promise.all([
+      touch(profile.id, profile.institution_id),
+      refreshDevices(profile.id),
+      import('@/lib/sync/device-file-sync').then((m) => m.pullPendingFiles()),
+    ])
   } catch (err) {
     console.warn('[devices] Heartbeat tick failed:', err)
   }
@@ -169,7 +172,15 @@ export function startDevicePresence() {
     if (profile && profile.role !== 'board') {
       if (!timer) {
         void performHeartbeat()
-        timer = setInterval(() => void performHeartbeat(), HEARTBEAT_MS)
+        // A hidden tab beats every HIDDEN_BEAT_MS instead of every 15 s: still
+        // well inside the server's 180 s presence TTL, so the device stays
+        // "online" for pushes, at a quarter of the requests.
+        let last = Date.now()
+        timer = setInterval(() => {
+          if (document.visibilityState === 'hidden' && Date.now() - last < HIDDEN_BEAT_MS) return
+          last = Date.now()
+          void performHeartbeat()
+        }, HEARTBEAT_MS)
       }
     } else if (timer) {
       clearInterval(timer)

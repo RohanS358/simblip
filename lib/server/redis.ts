@@ -26,6 +26,10 @@ function makeClient(commandTimeoutMs?: number): Redis {
     maxRetriesPerRequest: 3,
     lazyConnect: false,
     connectTimeout: 5000,
+    // Every cache read/write/invalidate here is 2-3 commands issued in the
+    // same tick (GET, or SET+SADD+EXPIRE). Auto-pipelining sends them as one
+    // network write instead of one round trip each.
+    enableAutoPipelining: true,
     ...(commandTimeoutMs ? { commandTimeout: commandTimeoutMs } : {}),
   })
 }
@@ -148,8 +152,7 @@ export async function cacheInvalidate(
   const redis = getRedisPub()
   const idx = indexKey(table, scopeOf(table, userId, inst))
   const keys = await redis.smembers(idx)
-  if (keys.length > 0) await redis.del(...keys)
-  await redis.del(idx)
+  await redis.del(...keys, idx) // one command, not one for the keys and one for the index
 }
 
 // --- Privileged-identity cache -------------------------------------------

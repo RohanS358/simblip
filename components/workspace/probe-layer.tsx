@@ -36,7 +36,7 @@ import {
   type ProbeSpec,
   type SnapResult,
 } from '@/lib/scene/probes'
-import { GRAPH_COLORS } from '@/components/objects/graph'
+import { GRAPH_COLORS } from '@/components/objects/graph-series'
 import type { SceneObject, Vec2 } from '@/lib/scene/types'
 
 /** Signed lead-out for a live drag: the same exit stub the committed arrow

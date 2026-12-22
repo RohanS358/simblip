@@ -146,7 +146,7 @@ export async function POST(req: Request) {
       // deactivated account costs the same scrypt time as an active one —
       // short-circuiting on `active` would leak the account's existence
       // through response timing instead of through the status code.
-      const passwordOk = p ? verifyPassword(String(body.password ?? ''), p.password_hash) : false
+      const passwordOk = p ? await verifyPassword(String(body.password ?? ''), p.password_hash) : false
       if (!p || !passwordOk || !p.active) {
         if (p && passwordOk && !p.active) {
           console.warn(`[auth] sign-in refused: profile ${p.id} is deactivated`)

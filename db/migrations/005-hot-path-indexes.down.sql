@@ -1,0 +1,9 @@
+drop index if exists simblip_rooms_institution_idx;
+drop index if exists simblip_boards_institution_idx;
+drop index if exists simblip_board_sessions_inst_idx;
+drop index if exists simblip_shares_institution_idx;
+drop index if exists simblip_assignments_institution_idx;
+drop index if exists simblip_submissions_institution_idx;
+drop index if exists simblip_announcements_institution_idx;
+drop index if exists simblip_profiles_email_lower_idx;
+drop index if exists simblip_session_files_created_idx;

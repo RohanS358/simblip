@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { castFor, encodeValue, ident, pgConfigured, q } from '@/lib/server/pg'
 import { bearerClaims, type Claims } from '@/lib/server/auth'
@@ -422,6 +423,21 @@ const forbidden = (v: { status: number; error: string }) =>
 
 type Params = { params: Promise<{ table: string }> }
 
+/**
+ * A JSON body with a validator. The classroom feeds re-read the same lists on
+ * a timer and nearly every read returns byte-identical rows; with an ETag and
+ * `no-cache` the browser revalidates instead, and an unchanged list costs a
+ * bodiless 304 rather than the whole payload again. Safe to cache per browser:
+ * `no-cache` means every use still asks this route, which re-runs auth and
+ * scoping and only answers 304 when THIS caller's rows hash the same.
+ */
+function jsonResponse(req: Request, body: string, headers: Record<string, string>): NextResponse {
+  const etag = `W/"${createHash('sha1').update(body).digest('base64url')}"`
+  const h = { ...headers, ETag: etag, 'Cache-Control': 'private, no-cache', Vary: 'Authorization' }
+  if (req.headers.get('if-none-match') === etag) return new NextResponse(null, { status: 304, headers: h })
+  return new NextResponse(body, { headers: h })
+}
+
 export async function GET(req: Request, { params }: Params) {
   const ctx = await resolve(req, (await params).table, 'GET')
   if (ctx instanceof NextResponse) return ctx
@@ -453,7 +469,7 @@ export async function GET(req: Request, { params }: Params) {
     const cacheHeader = (v: 'HIT' | 'MISS' | 'SKIP') => ({ 'Content-Type': 'application/json', 'X-Cache': v })
     if (cacheable) {
       const hit = await cacheGet(ctx.table, ctx.claims!.sub, url.search, ctx.claims!.inst).catch(() => null)
-      if (hit !== null) return new NextResponse(hit, { headers: cacheHeader('HIT') })
+      if (hit !== null) return jsonResponse(req, hit, cacheHeader('HIT'))
     }
 
     const raw = url.searchParams.get('select') ?? '*'
@@ -494,7 +510,7 @@ export async function GET(req: Request, { params }: Params) {
     }
 
     if (cacheable) await cacheSet(ctx.table, ctx.claims!.sub, url.search, body, ctx.claims!.inst).catch(() => {})
-    return new NextResponse(body, { headers })
+    return jsonResponse(req, body, headers)
   } catch (err) {
     return errorResponse(err, ctx.table, 'GET')
   }
@@ -530,6 +546,9 @@ export async function POST(req: Request, { params }: Params) {
     const body = (await req.json()) as Record<string, unknown> | Record<string, unknown>[]
     const rows = Array.isArray(body) ? body : [body]
     const { table, spec, claims } = ctx
+    type Stmt = { head: string; tail: string; casts: string[]; rows: unknown[][]; pks: Set<string> }
+    const groups = new Map<string, Stmt>()
+    const statements: Stmt[] = []
     for (const row of rows) {
       delete row.password_hash
       let forcedCols: string[] = []
@@ -552,7 +571,6 @@ export async function POST(req: Request, { params }: Params) {
       const rawKeys = Object.keys(row)
       const cols = rawKeys.map(ident)
       const values = rawKeys.map((k) => encodeValue(table, k, row[k]))
-      const placeholders = rawKeys.map((k, i) => `$${i + 1}${castFor(table, k)}`)
       // pk column names in spec are raw strings — compare against rawKeys.
       const updatable = rawKeys.filter((k) => !spec.pk.includes(k)).map(ident)
       // SECURITY: an upsert that hits an EXISTING row must not move it into
@@ -580,12 +598,37 @@ export async function POST(req: Request, { params }: Params) {
               guards.length > 0 ? ` where ${guards.join(' and ')}` : ''
             }`
           : 'do nothing'
-      await q(
-        `insert into simblip_${ident(table)} (${cols.join(', ')})
-         values (${placeholders.join(', ')})
-         on conflict (${spec.pk.map(ident).join(', ')}) ${conflict}`,
-        values
-      )
+      const head = `insert into simblip_${ident(table)} (${cols.join(', ')})`
+      const tail = `on conflict (${spec.pk.map(ident).join(', ')}) ${conflict}`
+      const casts = rawKeys.map((k) => castFor(table, k))
+      // Rows without a client pk get a database default and can't collide.
+      const pk = spec.pk.every((k) => row[k] != null) ? spec.pk.map((k) => String(row[k])).join('\u0000') : null
+      const key = `${head}\n${tail}\n${casts.join(',')}`
+      let g = groups.get(key)
+      if (!g) groups.set(key, (g = { head, tail, casts, rows: [], pks: new Set() }))
+      // The same primary key twice in ONE upsert is a Postgres error ("cannot
+      // affect row a second time"); a repeat starts a fresh statement instead.
+      // …and so does a batch that would pass Postgres's 65535-parameter cap.
+      if ((pk !== null && g.pks.has(pk)) || (g.rows.length + 1) * casts.length > 30000) {
+        statements.push(g)
+        groups.set(key, (g = { head, tail, casts, rows: [], pks: new Set() }))
+      }
+      if (pk !== null) g.pks.add(pk)
+      g.rows.push(values)
+    }
+    // One multi-row statement per distinct column set instead of one round
+    // trip per row: a 40-row batch was 40 sequential queries.
+    statements.push(...groups.values())
+    for (const st of statements) {
+      const params: unknown[] = []
+      const tuples = st.rows.map((vals) => {
+        const ph = vals.map((v, i) => {
+          params.push(v)
+          return `$${params.length}${st.casts[i]}`
+        })
+        return `(${ph.join(', ')})`
+      })
+      await q(`${st.head} values ${tuples.join(', ')} ${st.tail}`, params)
     }
     await afterWrite(ctx, rows.map((r) => String(r.id ?? '')))
     return NextResponse.json({ ok: true }, { status: 201 })

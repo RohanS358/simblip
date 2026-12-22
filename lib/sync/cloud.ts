@@ -199,13 +199,30 @@ class HttpError extends Error {
   }
 }
 
+/** Page JSON compresses 5-10x, and the push is an UPLOAD — the slow
+ *  direction on the mobile links most users are on. Bodies over 16 KB go up
+ *  gzipped (the server inflates them; old servers never see the header from
+ *  old clients). Also keeps big batches under the 4.5 MB function body cap. */
+async function gzipBody(body: BodyInit | null | undefined): Promise<{ body: BodyInit | null | undefined; gz: boolean }> {
+  if (typeof body !== 'string' || body.length < 16_384 || typeof CompressionStream === 'undefined') return { body, gz: false }
+  try {
+    const stream = new Blob([body]).stream().pipeThrough(new CompressionStream('gzip'))
+    return { body: await new Response(stream).arrayBuffer(), gz: true }
+  } catch {
+    return { body, gz: false }
+  }
+}
+
 async function api<T>(init: RequestInit & { query?: string } = {}): Promise<T> {
   const token = getAccessToken()
+  const { body, gz } = await gzipBody(init.body)
   const res = await fetch(`/api/sync${init.query ?? ''}`, {
     ...init,
+    body,
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       'Content-Type': 'application/json',
+      ...(gz ? { 'X-Body-Encoding': 'gzip' } : {}),
       ...init.headers,
     },
   })

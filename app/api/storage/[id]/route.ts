@@ -27,6 +27,19 @@ export async function GET(req: Request, { params }: Params) {
   if (!claims) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { id } = await params
   if (!ID_RE.test(id)) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  // A client that already holds these bytes asks with If-None-Match: answer
+  // from the manifest alone and never pull the blob (up to 50 MB of bytea) out
+  // of Postgres just to throw it away.
+  const inm = req.headers.get('if-none-match')
+  if (inm) {
+    const [m] = await q<{ sha256: string }>(
+      'select sha256 from simblip_file_manifest where id = $1 and owner_id = $2',
+      [id, claims.sub]
+    )
+    if (m?.sha256 && inm === `"${m.sha256}"`) {
+      return new NextResponse(null, { status: 304, headers: { ETag: inm, 'Cache-Control': 'private, no-cache' } })
+    }
+  }
   const rows = await q<{ data: Buffer; mime: string; name: string; sha256: string }>(
     `select b.data, m.mime, m.name, m.sha256
        from simblip_file_blobs b join simblip_file_manifest m on m.id = b.id
@@ -44,7 +57,9 @@ export async function GET(req: Request, { params }: Params) {
       // ever opened directly, give it no scripts and no origin.
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "sandbox; default-src 'none'",
-      'Cache-Control': 'private, no-store',
+      // Content-addressed by sha256, so the browser may keep a copy and
+      // revalidate it (304 above) instead of downloading it again every time.
+      'Cache-Control': 'private, no-cache',
       ...(sha256 ? { ETag: `"${sha256}"` } : {}),
     },
   })

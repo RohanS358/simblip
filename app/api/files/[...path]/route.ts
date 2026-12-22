@@ -53,8 +53,14 @@ export async function GET(_req: Request, { params }: Params) {
   )
   if (!rows[0]) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   // Reading a notebook document keeps it alive — the 7-day clock restarts.
+  // At most one renewal write a day per document: renewing on EVERY read turned
+  // each page view into a row rewrite of a multi-MB bytea row.
   if (path.startsWith('notebook/'))
-    void q('update simblip_session_files set created_at = now() where path = $1', [path]).catch(() => {})
+    void q(
+      `update simblip_session_files set created_at = now()
+        where path = $1 and created_at < now() - interval '1 day'`,
+      [path]
+    ).catch(() => {})
   const mime = rows[0].mime || 'application/octet-stream'
   const active = ACTIVE_TYPES.test(mime)
   return new NextResponse(new Uint8Array(rows[0].data), {
@@ -83,7 +89,8 @@ export async function POST(req: Request, { params }: Params) {
      on conflict (path) do update set mime = excluded.mime, data = excluded.data, created_at = now()`,
     [path, req.headers.get('content-type') ?? 'application/octet-stream', data]
   )
-  void q(
+  // The sweep scans the table; one upload in twenty is plenty to keep it tidy.
+  if (Math.random() < 0.05) void q(
     `delete from simblip_session_files
      where (path not like 'notebook/%' and created_at < now() - interval '3 hours')
         or (path like 'notebook/%' and created_at < now() - interval '7 days')`

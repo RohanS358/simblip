@@ -59,6 +59,9 @@ export const config = {
     // upgrade, where a document CSP header is meaningless and risks
     // interfering with the upgrade handshake), static assets and the service
     // worker.
-    '/((?!api/|_next/static|_next/image|favicon.ico|sw.js|manifest\\.webmanifest|manifest|fonts/|logo\\.png|apple-icon\\.png|icon-192\\.png|icon-512\\.png).*)',
+    // Files with a static extension (public/ covers, docs screenshots,
+    // vendored wasm…) skip it too: a CSP header on an image is meaningless,
+    // and each one was paying a middleware invocation.
+    '/((?!api/|_next/static|_next/image|favicon.ico|sw.js|manifest\\.webmanifest|manifest|fonts/|logo\\.png|apple-icon\\.png|icon-192\\.png|icon-512\\.png|.*\\.(?:png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|wasm|mjs|map|txt|md|gguf|bin|onnx)$).*)',
   ],
 }

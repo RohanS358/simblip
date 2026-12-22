@@ -30,7 +30,7 @@ export async function POST(req: Request) {
       ...fields,
       email: String(fields.email).trim().toLowerCase(),
     }
-    await insertRow('profiles', { ...profile, password_hash: hashPassword(password) })
+    await insertRow('profiles', { ...profile, password_hash: await hashPassword(password) })
     return profile
   }
 

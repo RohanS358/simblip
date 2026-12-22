@@ -503,3 +503,14 @@ create index if not exists simblip_board_sessions_teacher_idx
   on simblip_board_sessions (teacher_id);
 create index if not exists simblip_shares_sender_idx
   on simblip_shares (sender_id);
+
+-- ── 005 · hot-path indexes (see db/migrations/005-hot-path-indexes.sql) ───
+create index if not exists simblip_rooms_institution_idx         on simblip_rooms (institution_id);
+create index if not exists simblip_boards_institution_idx        on simblip_boards (institution_id);
+create index if not exists simblip_board_sessions_inst_idx       on simblip_board_sessions (institution_id);
+create index if not exists simblip_shares_institution_idx        on simblip_shares (institution_id);
+create index if not exists simblip_assignments_institution_idx   on simblip_assignments (institution_id);
+create index if not exists simblip_submissions_institution_idx   on simblip_submissions (institution_id);
+create index if not exists simblip_announcements_institution_idx on simblip_announcements (institution_id);
+create index if not exists simblip_profiles_email_lower_idx      on simblip_profiles (lower(email));
+create index if not exists simblip_session_files_created_idx     on simblip_session_files (created_at);

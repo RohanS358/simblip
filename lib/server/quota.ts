@@ -38,8 +38,9 @@ export async function lockOwner(query: Query, ownerId: string): Promise<void> {
   // Bounded wait: a push queued behind another one for the same account
   // holds a pooled connection while it waits, so an unbounded wait could
   // starve the (small) pool. 5 s and the client simply retries.
-  await query("set local lock_timeout = '5s'")
-  await query('select pg_advisory_xact_lock(hashtext($1::text))', [ownerId])
+  // One round trip: target-list expressions run left to right, so the timeout
+  // is in force before the lock wait starts.
+  await query("select set_config('lock_timeout', '5s', true), pg_advisory_xact_lock(hashtext($1::text))", [ownerId])
 }
 
 export interface UsageBreakdown {

@@ -55,7 +55,7 @@ export async function POST(req: Request) {
         department: (payload.department as string | null) ?? null,
         active: true,
       }
-      await insertRow('profiles', { ...profile, password_hash: hashPassword(String(payload.password)) })
+      await insertRow('profiles', { ...profile, password_hash: await hashPassword(String(payload.password)) })
       return NextResponse.json(profile)
     }
 
@@ -75,7 +75,7 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: 'Target account is outside your scope.' }, { status: 403 })
       }
       await q('update simblip_profiles set password_hash = $1 where id = $2', [
-        hashPassword(String(payload.password)),
+        await hashPassword(String(payload.password)),
         targetId,
       ])
       return NextResponse.json({ success: true })
@@ -105,7 +105,7 @@ export async function POST(req: Request) {
         full_name: `${room.name} Board`,
         email,
         active: true,
-        password_hash: hashPassword(String(payload.password)),
+        password_hash: await hashPassword(String(payload.password)),
       })
 
       const board = {

@@ -36,6 +36,9 @@ import { createGeometry } from '@/lib/scene/factory'
 import { str } from '@/lib/scene/types'
 import { ProbeButtons } from './probe-buttons'
 import { getString, type ObjectRendererProps } from './types'
+import { GRAPH_COLORS, parseSeries, splitList, type GraphSeries } from './graph-series'
+
+export { GRAPH_COLORS, parseSeries, type GraphSeries }
 
 // Stable empty scope reference — see components/objects/table.tsx.
 const EMPTY_SCOPE: Scope = Object.freeze({}) as Scope
@@ -43,39 +46,8 @@ const EMPTY_SCOPE: Scope = Object.freeze({}) as Scope
 // three.js only loads once a graph object actually switches to 3D view.
 const Graph3D = dynamic(() => import('./graph-3d').then((m) => m.Graph3D), { ssr: false })
 
-export const GRAPH_COLORS = [
-  'var(--chart-1)',
-  'var(--chart-2)',
-  'var(--chart-3)',
-  'var(--chart-4)',
-  'var(--chart-5)',
-]
 const MAX_POINTS = 300
 const MIN_FRAME_MS = 80 // ≤ ~12 Hz chart repaint; the bus updates far faster
-
-const splitList = (s: string) =>
-  s
-    .split(';')
-    .map((c) => c.trim())
-    .filter(Boolean)
-
-/** A graph series is just a binding — one object's one channel. */
-export type GraphSeries = Binding
-
-/** Parse the `series` param, falling back to legacy sourceId+yChannels. */
-export function parseSeries(object: ObjectRendererProps['object']): GraphSeries[] {
-  const bound = parseBindings(getString(object, 'series'))
-  if (bound.length > 0) return bound
-  // Legacy format: one source, comma/semicolon-separated channels.
-  const sourceId = getString(object, 'sourceId')
-  if (!sourceId) return []
-  const channels = getString(object, 'yChannels')
-    .split(/[,;]/)
-    .map((c) => c.trim())
-    .filter(Boolean)
-  const chs = channels.length > 0 ? channels : (readBuffer(sourceId)?.channelNames.slice(0, 2) ?? [])
-  return chs.map((channel) => ({ objectId: sourceId, channel }))
-}
 
 /** Bound expression → number, or undefined for auto. */
 function bound(expr: string, scope: Scope): number | undefined {

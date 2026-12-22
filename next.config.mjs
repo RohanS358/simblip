@@ -52,6 +52,13 @@ const nextConfig = {
         source: '/fonts/:path*',
         headers: [{ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' }],
       },
+      // Covers (16 MB of PNG/SVG), docs screenshots and vendored wasm were
+      // served `max-age=0`, so every view re-requested them. They are not
+      // content-hashed, so not immutable: a week, refreshed in the background.
+      {
+        source: '/:dir(cover|docs|vendor)/:path*',
+        headers: [{ key: 'Cache-Control', value: 'public, max-age=604800, stale-while-revalidate=86400' }],
+      },
       {
         source: '/:path(logo|apple-icon|icon-192|icon-512).png',
         headers: [{ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' }],

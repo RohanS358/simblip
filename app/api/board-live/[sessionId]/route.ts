@@ -36,16 +36,62 @@ export async function GET(req: Request, { params }: Params) {
     const unregister = registerSocket(local)
 
     ws.on('message', (data: WebSocketData) => {
-      const t0 = Date.now()
+      // (A per-message timing log used to sit here: cursor and drag messages
+      // arrive many times a second, so it was a log line per frame.)
       void handleMessage(sessionId, auth.as, local, data)
-        .then(() => console.log('[board-live] handleMessage', Date.now() - t0, 'ms'))
         .catch((err) => {
           console.error('board-live message error', err)
         })
     })
-    ws.on('close', unregister)
-    ws.on('error', unregister)
+    const bye = () => {
+      unregister()
+      void flushPatches(sessionId)
+    }
+    ws.on('close', bye)
+    ws.on('error', bye)
   })
+}
+
+// ── Coalesced persistence for object patches ───────────────────────────────
+// Peers get every patch instantly over the bus; the DATABASE copy only has to
+// be right for late joiners and reloads. A drag emits a patch per frame, and
+// each one was its own UPDATE rewriting the session's whole `edited` jsonb.
+// Patches now collect per session and land as ONE update every FLUSH_MS, last
+// write per object winning — the same end state, a fraction of the writes.
+// ponytail: per-instance buffer; a crash loses at most FLUSH_MS of persisted
+// drag (peers already have it), fine for a live board.
+const FLUSH_MS = 300
+const pending = new Map<string, Map<string, unknown>>()
+const timers = new Map<string, ReturnType<typeof setTimeout>>()
+
+function queuePatch(sessionId: string, objectId: string, obj: unknown): void {
+  let m = pending.get(sessionId)
+  if (!m) pending.set(sessionId, (m = new Map()))
+  m.set(objectId, obj)
+  if (!timers.has(sessionId)) timers.set(sessionId, setTimeout(() => void flushPatches(sessionId), FLUSH_MS))
+}
+
+async function flushPatches(sessionId: string): Promise<void> {
+  const t = timers.get(sessionId)
+  if (t) clearTimeout(t)
+  timers.delete(sessionId)
+  const m = pending.get(sessionId)
+  pending.delete(sessionId)
+  if (!m || m.size === 0) return
+  const removed: string[] = []
+  const set: Record<string, unknown> = {}
+  for (const [id, obj] of m) {
+    if (obj === null) removed.push(id)
+    else set[id] = obj
+  }
+  await q(
+    `update simblip_board_sessions s
+        set edited = jsonb_set(x.b, '{objects}', (coalesce(x.b->'objects', '{}'::jsonb) - $2::text[]) || $3::jsonb, true)
+       from (select id, coalesce(edited, snapshot, '{"objects":{},"variables":[]}'::jsonb) as b
+               from simblip_board_sessions where id = $1) x
+      where s.id = x.id and s.status = 'live'`,
+    [sessionId, removed, JSON.stringify(set)]
+  ).catch((err) => console.error('board-live obj-patch persist error', err))
 }
 
 const MAX_WS_MESSAGE_BYTES = 5 * 1024 * 1024
@@ -86,26 +132,7 @@ async function handleMessage(
     // anyway on reconnect).
     const evt: BoardLiveServerMsg = { type: 'obj-patch', objectId: msg.objectId, obj: msg.obj, origin: role }
     await publish(sessionId, evt, socket)
-    const write =
-      msg.obj === null
-        ? q(
-            `update simblip_board_sessions
-                set edited = coalesce(edited, snapshot) #- array['objects', $2]
-              where id = $1 and status = 'live'`,
-            [sessionId, msg.objectId]
-          )
-        : q(
-            `update simblip_board_sessions
-                set edited = jsonb_set(
-                  coalesce(edited, snapshot, '{"objects":{},"variables":[]}'::jsonb),
-                  array['objects', $2],
-                  $3::jsonb,
-                  true
-                )
-              where id = $1 and status = 'live'`,
-            [sessionId, msg.objectId, JSON.stringify(msg.obj)]
-          )
-    write.catch((err) => console.error('board-live obj-patch persist error', err))
+    queuePatch(sessionId, msg.objectId, msg.obj ?? null)
     return
   }
 
@@ -126,6 +153,8 @@ async function handleMessage(
   }
 
   if (msg.type === 'bundle') {
+    // A bundle is the whole board: patches queued before it are superseded.
+    pending.delete(sessionId)
     const evt: BoardLiveServerMsg = { type: 'bundle', bundle: msg.bundle, origin: role }
     await publish(sessionId, evt, socket)
     q(

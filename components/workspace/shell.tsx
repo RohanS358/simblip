@@ -22,8 +22,6 @@ import { useShareInbox } from '@/hooks/use-share-inbox'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { stop } from '@/lib/physics/world'
 import { Sidebar } from './sidebar'
-import { NotesGallery } from './notes-gallery'
-import { CalendarFull } from './calendar-full'
 import { useNotesGallery } from '@/lib/store/notes-gallery'
 import { Dock } from './dock'
 import { useSidebarSection, openProperties } from '@/lib/store/sidebar-sections'
@@ -41,7 +39,6 @@ import { Kbd } from '@/components/ui/kbd'
 import { matchesCombo, resolveCombo } from '@/lib/keymap'
 import { cn } from '@/lib/utils'
 import { startSeamDrag } from '@/lib/seam-drag'
-import { FileObject } from '@/components/objects/file-view'
 
 // Code-split every panel that isn't needed for first paint: the touch shell
 // (mutually exclusive with this desktop one), and the overlays that start
@@ -54,10 +51,19 @@ const Calculator = dynamic(() => import('./calculator').then((m) => m.Calculator
 const AiAgentBridge = dynamic(() => import('./ai-agent-bridge').then((m) => m.AiAgentBridge), { ssr: false })
 const SettingsDialog = dynamic(() => import('./settings-dialog').then((m) => m.SettingsDialog), { ssr: false })
 const EventLogPanel = dynamic(() => import('./event-log-panel').then((m) => m.EventLogPanel), { ssr: false })
-import { WalkthroughOverlay } from './walkthrough-overlay'
-import { LessonPlayer } from './lesson-player'
-import { walkthroughEngine } from '@/lib/walkthrough/walkthrough-engine'
+import { lazyWhen } from './lazy-when'
+import { useLesson } from '@/lib/lesson/store'
 import { useWalkthroughStore } from '@/lib/store/walkthrough-store'
+
+// Panels that sit closed for most sessions load the first time they open
+// (and stay mounted after, so their exit animations still play).
+const NotesGallery = lazyWhen(() => import('./notes-gallery').then((m) => m.NotesGallery), () => useNotesGallery((s) => s.open))
+const CalendarFull = lazyWhen(() => import('./calendar-full').then((m) => m.CalendarFull), () => useNotesGallery((s) => s.calendarOpen))
+const WalkthroughOverlay = lazyWhen(() => import('./walkthrough-overlay').then((m) => m.WalkthroughOverlay), () => useWalkthroughStore((s) => s.active))
+const LessonPlayer = lazyWhen(() => import('./lesson-player').then((m) => m.LessonPlayer), () => useLesson((s) => s.active || !!s.preparing))
+// The split-screen document viewer (PDF/doc renderers) only when a split opens.
+const FileObject = dynamic(() => import('@/components/objects/file-view').then((m) => m.FileObject), { ssr: false })
+const startWalkthrough = () => void import('@/lib/walkthrough/walkthrough-engine').then((m) => m.walkthroughEngine.start())
 
 /** Returns true only on the account's actual first run (seeds a notebook),
  *  so the caller can auto-open the tutorial exactly once, right where the
@@ -439,7 +445,7 @@ export function WorkspaceShell() {
     // to land, or a returning user on a NEW device gets seeded before their
     // real tree arrives — and lands on a Welcome page the tree doesn't have.
     const seed = () => {
-      if (seedFirstRun()) setTimeout(() => walkthroughEngine.start(), 500)
+      if (seedFirstRun()) setTimeout(startWalkthrough, 500)
     }
     if (syncConfigured && useAuthStore.getState().profile) {
       const settled = () => useSyncStore.getState().phase !== 'syncing'
@@ -683,7 +689,7 @@ export function WorkspaceShell() {
             type="button"
             aria-label="Walkthrough Demo"
             className="rounded-lg p-1.5 transition-colors hover:bg-accent text-muted-foreground hover:text-foreground"
-            onClick={() => walkthroughEngine.start()}
+            onClick={startWalkthrough}
             title="Start Interactive Guided Walkthrough"
           >
             <GraduationCap className="h-4 w-4" />

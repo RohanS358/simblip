@@ -9,8 +9,8 @@ import { createBehavior } from '@/lib/behaviors/registry'
 import type { Recognition } from '@/lib/sketch/recognize'
 import { EMPTY_SPEC } from '@/lib/econ/engine'
 import { DEFAULT_DSA_SOURCE } from '@/lib/dsa/samples'
-import { ENGINES, packageOfEngine } from '@/lib/steplab/registry'
-import { LAB_PACKAGES } from '@/lib/steplab/packages'
+import { ENGINE_CATALOG } from '@/lib/steplab/catalog'
+import { LAB_PACKAGES, packageOfGroup } from '@/lib/steplab/packages'
 
 let nameCounter = 0
 const autoName = (base: string) => `${base} ${(++nameCounter % 1000)}`
@@ -307,10 +307,10 @@ const systemDef = (domain: ComponentDef['domain']): ComponentDef => ({
 /** One palette component per engine, filed under the package that ships it. A card
  *  made from one is locked to that engine's package (see components/objects/steplab). */
 const labComponents = (): ComponentDef[] =>
-  ENGINES.map((e) => ({
+  ENGINE_CATALOG.map((e) => ({
     id: `lab-${e.id}`,
     label: e.label,
-    domain: packageOfEngine(e) as ComponentDef['domain'],
+    domain: packageOfGroup(e.group) as ComponentDef['domain'],
     live: true,
     create: (p: Vec2) => {
       const o = createGeometry('steplab', p)

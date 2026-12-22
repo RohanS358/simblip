@@ -1,8 +1,10 @@
+import { promisify } from 'node:util'
+import { gunzip } from 'node:zlib'
 import { NextResponse } from 'next/server'
 import { pgConfigured, q, tx } from '@/lib/server/pg'
 import { bearerClaims } from '@/lib/server/auth'
 import { cacheInvalidate, redisConfigured } from '@/lib/server/redis'
-import { QuotaExceededError, assertFits, lockOwner, usageOf } from '@/lib/server/quota'
+import { QuotaExceededError, assertFits, lockOwner } from '@/lib/server/quota'
 import { MAX_ROW_BYTES, PROJECT_QUOTA_BYTES, jsonBytes } from '@/lib/storage/quota'
 
 // Notebook sync endpoint — the ONLY write path for an account's small cloud
@@ -25,6 +27,10 @@ import { MAX_ROW_BYTES, PROJECT_QUOTA_BYTES, jsonBytes } from '@/lib/storage/quo
 // can't hide a change).
 
 type Json = Record<string, unknown>
+
+const gunzipAsync = promisify(gunzip)
+/** 200 pages at the per-row cap is far past any real push; anything larger is refused. */
+const MAX_INFLATED_BYTES = 64 * 1024 * 1024
 
 interface PagePush {
   id: string
@@ -107,14 +113,29 @@ async function pull(req: Request) {
   const since = sinceRaw && !Number.isNaN(Date.parse(sinceRaw)) ? sinceRaw : '1970-01-01T00:00:00Z'
   const afterId = url.searchParams.get('after') ?? ''
 
-  // Sequential, not Promise.all: the pool is deliberately tiny (lib/server/pg.ts,
-  // max 3 per instance) and five parallel queries per pull took every
-  // connection — auth and everything else queued behind a single device's pull.
-  const [now] = await q<{ now: string }>('select now()::text as now')
-  const ws = await q<{ notebooks: unknown; rev: string; updated_at: string }>(
-    'select notebooks, rev, updated_at from simblip_workspaces where id = $1 and updated_at >= $2',
+  // Two round trips, not five. Everything except page content comes back from
+  // ONE statement (the pool is tiny — lib/server/pg.ts, max 3 per instance —
+  // so these were sequential, and on a far database each one was a full
+  // network round trip). `now` is read before the pages below, exactly as
+  // before, so the cursor can never run ahead of what this pull returned.
+  const [head] = await q<{
+    now: string
+    ws: { notebooks: unknown; rev: string | number } | null
+    kv: { key: string; value: unknown; rev: string | number }[]
+    ids: Record<string, string | number>
+  }>(
+    `select now()::text as now,
+       (select json_build_object('notebooks', notebooks, 'rev', rev)
+          from simblip_workspaces where id = $1 and updated_at >= $2) as ws,
+       coalesce((select json_agg(json_build_object('key', key, 'value', value, 'rev', rev))
+          from simblip_user_kv where owner_id = $1 and updated_at >= $2), '[]'::json) as kv,
+       coalesce((select json_object_agg(id, rev)
+          from simblip_pages where workspace_id = $1), '{}'::json) as ids`,
     [owner, since]
   )
+  const now = { now: head.now }
+  const ws = head.ws ? [head.ws] : []
+  const kv = head.kv
   // Keyset pagination on (updated_at, id): one push stamps up to 200 rows
   // with the SAME updated_at, so a timestamp-only cursor could skip or
   // endlessly repeat a group. `ts` is the full-precision text form — a JS
@@ -125,13 +146,6 @@ async function pull(req: Request) {
       order by updated_at, id limit 500`,
     [owner, since, afterId]
   )
-  const kv = await q<{ key: string; value: unknown; rev: string }>(
-    'select key, value, rev from simblip_user_kv where owner_id = $1 and updated_at >= $2',
-    [owner, since]
-  )
-  // Every page id the server holds — cheap (no content), and lets a client
-  // notice rows that vanished (deleted elsewhere) without a tombstone table.
-  const ids = await q<{ id: string; rev: string }>('select id, rev from simblip_pages where workspace_id = $1', [owner])
   // Workspace/kv bounds are inclusive (`>=`): a re-sent row is harmless, the
   // client skips any rev it already has. A full page of 500 means more pages
   // remain; the client continues from the cursor instead of `now`.
@@ -144,7 +158,7 @@ async function pull(req: Request) {
     workspace: ws[0] ? { tree: ws[0].notebooks, rev: Number(ws[0].rev) } : null,
     pages: pages.map((p) => ({ id: p.id, content: p.content, viewport: p.viewport, rev: Number(p.rev) })),
     kv: kv.map((k) => ({ key: k.key, value: k.value, rev: Number(k.rev) })),
-    serverPages: Object.fromEntries(ids.map((r) => [r.id, Number(r.rev)])),
+    serverPages: Object.fromEntries(Object.entries(head.ids).map(([id, rev]) => [id, Number(rev)])),
   })
 }
 
@@ -159,7 +173,14 @@ export async function POST(req: Request) {
 
   let body: PushBody
   try {
-    body = (await req.json()) as PushBody
+    // Clients gzip large pushes (lib/sync/cloud.ts). The inflate is capped so
+    // a tiny hostile body can't expand into gigabytes of memory.
+    const raw = Buffer.from(await req.arrayBuffer())
+    const text =
+      req.headers.get('x-body-encoding') === 'gzip'
+        ? (await gunzipAsync(raw, { maxOutputLength: MAX_INFLATED_BYTES })).toString('utf8')
+        : raw.toString('utf8')
+    body = JSON.parse(text) as PushBody
   } catch {
     return badRequest('Body must be JSON')
   }
@@ -216,20 +237,33 @@ export async function POST(req: Request) {
       const oldRev = new Map<string, number>()
       const adopted: Record<string, number> = {}
       if (sized.length > 0) {
-        const existing = await query<{
-          id: string
-          workspace_id: string
-          rev: string
-          size_bytes: string
-          content: unknown
-          viewport: unknown
-        }>(
-          'select id, workspace_id, rev, size_bytes, content, viewport from simblip_pages where id = any($1::text[]) for update',
+        // Lock and version-check WITHOUT reading content: a page body can be
+        // hundreds of KB and an ordinary push (no conflict) never looks at
+        // it. Content is fetched below only for the rows that turn out stale.
+        const existing = await query<{ id: string; workspace_id: string; rev: string; size_bytes: string }>(
+          'select id, workspace_id, rev, size_bytes from simblip_pages where id = any($1::text[]) for update',
           [sized.map((p) => p.id)]
         )
         const byId = new Map(existing.map((r) => [r.id, r]))
+        const staleIds = sized
+          .filter((p) => {
+            const row = byId.get(p.id)
+            return row && row.workspace_id === owner && !p.force && stale(Number(row.rev), p.baseRev)
+          })
+          .map((p) => p.id)
+        const bodies = new Map(
+          staleIds.length > 0
+            ? (
+                await query<{ id: string; content: unknown; viewport: unknown }>(
+                  'select id, content, viewport from simblip_pages where id = any($1::text[])',
+                  [staleIds]
+                )
+              ).map((r) => [r.id, r])
+            : []
+        )
         for (const p of sized) {
-          const row = byId.get(p.id)
+          const base = byId.get(p.id)
+          const row = base && { ...base, content: bodies.get(p.id)?.content, viewport: bodies.get(p.id)?.viewport }
           // Another account's page id: never overwrite or adopt it. (The old
           // generic upsert did exactly that — a known page id was enough to
           // take someone else's page.)
@@ -289,7 +323,7 @@ export async function POST(req: Request) {
       }
 
       // ── Quota: the batch's NET growth, checked once, atomically ──
-      await assertFits(query, owner, delta)
+      const usedAfter = await assertFits(query, owner, delta)
 
       // ── Writes ──
       // Pages reference the workspace row, so it must exist first.
@@ -308,19 +342,31 @@ export async function POST(req: Request) {
       }
 
       const revs: Record<string, number> = { ...adopted }
-      for (const p of accepted) {
-        const rev = (oldRev.get(p.id) ?? 0) + 1
-        const [row] = await query<{ rev: string }>(
+      // One statement for the whole batch (it was one round trip per page).
+      // A repeated id keeps its LAST copy — one upsert can't touch a row twice.
+      const unique = [...new Map(accepted.map((p) => [p.id, p])).values()]
+      if (unique.length > 0) {
+        const rows = await query<{ id: string; rev: string }>(
           `insert into simblip_pages (id, workspace_id, institution_id, content, viewport, rev, size_bytes, updated_at)
-           values ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, now())
+           select u.id, $1, $2, u.content::jsonb, u.viewport::jsonb, u.rev, u.size, now()
+             from unnest($3::text[], $4::text[], $5::text[], $6::bigint[], $7::bigint[])
+                  as u(id, content, viewport, rev, size)
            on conflict (id) do update set
              content = excluded.content, viewport = excluded.viewport, rev = excluded.rev,
              size_bytes = excluded.size_bytes, updated_at = now()
            where simblip_pages.workspace_id = excluded.workspace_id
-           returning rev`,
-          [p.id, owner, inst, JSON.stringify(p.content), p.viewport == null ? null : JSON.stringify(p.viewport), rev, p.bytes]
+           returning id, rev`,
+          [
+            owner,
+            inst,
+            unique.map((p) => p.id),
+            unique.map((p) => JSON.stringify(p.content)),
+            unique.map((p) => (p.viewport == null ? null : JSON.stringify(p.viewport))),
+            unique.map((p) => (oldRev.get(p.id) ?? 0) + 1),
+            unique.map((p) => p.bytes),
+          ]
         )
-        if (row) revs[p.id] = Number(row.rev)
+        for (const r of rows) revs[r.id] = Number(r.rev)
       }
 
       const kvRevs: Record<string, number> = {}
@@ -336,14 +382,15 @@ export async function POST(req: Request) {
         kvRevs[k.key] = rev
       }
 
-      const usage = await usageOf(query, owner)
+      // The quota check above already measured usage under the owner lock;
+      // re-summing every page and blob here was the push's heaviest query.
       return {
         workspace: wsConflict ? { conflict: wsConflict } : wsWrite ? { rev: wsOldRev + 1 } : null,
         revs,
         conflicts,
         kv: kvRevs,
         kvConflicts,
-        usage: { used: usage.total, limit: PROJECT_QUOTA_BYTES },
+        usage: { used: usedAfter, limit: PROJECT_QUOTA_BYTES },
       }
     })
 

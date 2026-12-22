@@ -77,65 +77,29 @@ export async function GET(req: Request) {
   const claims = bearerClaims(req)
   if (!claims) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  // Course ids this profile may open: granted to them, or to a room they are in.
-  //
-  // A deployment whose schema predates Course Mode has no course tables yet
-  // (42P01). That is "no courses", not a server fault — surfacing a 500 would
-  // put a raw error in front of a student for a migration they cannot run.
-  let granted: { course_id: string }[]
+  let ids: string[]
   try {
-    granted = await q<{ course_id: string }>(
-      `select distinct g.course_id
-         from simblip_course_grants g
-         left join simblip_room_members m on m.room_id = g.target_room_id
-        where g.target_profile_id = $1
-           or m.profile_id = $1`,
+    // Granted (directly or through a room) or allowed to the whole
+    // institution, AND still licensed to it — one round trip. The three-step
+    // version below is the fallback for a database missing a Course Mode table.
+    const rows = await q<{ course_id: string }>(
+      `with p as (select institution_id from simblip_profiles where id = $1),
+            licensed as (select a.course_id, a.all_members
+                           from simblip_course_allowances a join p on a.institution_id = p.institution_id)
+       select distinct l.course_id
+         from licensed l
+        where l.all_members
+           or exists (select 1 from simblip_course_grants g
+                        left join simblip_room_members m on m.room_id = g.target_room_id
+                       where g.course_id = l.course_id and (g.target_profile_id = $1 or m.profile_id = $1))`,
       [claims.sub]
     )
-  } catch (e) {
-    if ((e as { code?: string }).code === '42P01') return NextResponse.json({ courses: [] })
-    throw e
-  }
-
-  // …plus anything the platform allowed to this profile's whole institution
-  // (`all_members`, set at /dev). That tier is what a core subject uses: it
-  // reaches everyone at the institution without an admin granting it room by
-  // room. A deployment that has not run 002-course-allowances.sql simply has
-  // no such courses, which is the correct answer rather than an error.
-  try {
-    const institutional = await q<{ course_id: string }>(
-      `select distinct a.course_id
-         from simblip_course_allowances a
-         join simblip_profiles p on p.institution_id = a.institution_id
-        where p.id = $1 and a.all_members`,
-      [claims.sub]
-    )
-    granted = [...granted, ...institutional]
+    ids = rows.map((r) => r.course_id)
   } catch (e) {
     if ((e as { code?: string }).code !== '42P01') throw e
-  }
-  let ids = [...new Set(granted.map((g) => g.course_id))]
-
-  // A grant only resolves while the course is still licensed to this
-  // institution. Without this, withdrawing a licence at /dev left every grant
-  // an admin had already made working — which would make "allowed on" mean
-  // "allowed until someone was granted it", and the central control not
-  // actually central. Grants are never deleted here; they simply stop
-  // resolving, and start again if the course is re-allowed.
-  try {
-    const licensed = await q<{ course_id: string }>(
-      `select a.course_id
-         from simblip_course_allowances a
-         join simblip_profiles p on p.institution_id = a.institution_id
-        where p.id = $1`,
-      [claims.sub]
-    )
-    const allow = new Set(licensed.map((l) => l.course_id))
-    ids = ids.filter((id) => allow.has(id))
-  } catch (e) {
-    // No allowances table yet: this tier is not deployed, so grants stand on
-    // their own exactly as they did before it existed.
-    if ((e as { code?: string }).code !== '42P01') throw e
+    const legacy = await legacyCourseIds(claims.sub)
+    if (legacy === null) return NextResponse.json({ courses: [] })
+    ids = legacy
   }
 
   if (ids.length === 0) return NextResponse.json({ courses: [] })
@@ -181,4 +145,72 @@ export async function GET(req: Request) {
       tree: treeOf(lessons.filter((l) => l.course_id === c.id)),
     })),
   })
+}
+
+/** The original three-query resolution, kept for a database where one of the
+ *  Course Mode tables is missing (42P01): each tier then degrades exactly as
+ *  it always did. Returns null for "no courses at all". */
+async function legacyCourseIds(sub: string): Promise<string[] | null> {
+  // Course ids this profile may open: granted to them, or to a room they are in.
+  //
+  // A deployment whose schema predates Course Mode has no course tables yet
+  // (42P01). That is "no courses", not a server fault — surfacing a 500 would
+  // put a raw error in front of a student for a migration they cannot run.
+  let granted: { course_id: string }[]
+  try {
+    granted = await q<{ course_id: string }>(
+      `select distinct g.course_id
+         from simblip_course_grants g
+         left join simblip_room_members m on m.room_id = g.target_room_id
+        where g.target_profile_id = $1
+           or m.profile_id = $1`,
+      [sub]
+    )
+  } catch (e) {
+    if ((e as { code?: string }).code === '42P01') return null
+    throw e
+  }
+
+  // …plus anything the platform allowed to this profile's whole institution
+  // (`all_members`, set at /dev). That tier is what a core subject uses: it
+  // reaches everyone at the institution without an admin granting it room by
+  // room. A deployment that has not run 002-course-allowances.sql simply has
+  // no such courses, which is the correct answer rather than an error.
+  try {
+    const institutional = await q<{ course_id: string }>(
+      `select distinct a.course_id
+         from simblip_course_allowances a
+         join simblip_profiles p on p.institution_id = a.institution_id
+        where p.id = $1 and a.all_members`,
+      [sub]
+    )
+    granted = [...granted, ...institutional]
+  } catch (e) {
+    if ((e as { code?: string }).code !== '42P01') throw e
+  }
+  let ids = [...new Set(granted.map((g) => g.course_id))]
+
+  // A grant only resolves while the course is still licensed to this
+  // institution. Without this, withdrawing a licence at /dev left every grant
+  // an admin had already made working — which would make "allowed on" mean
+  // "allowed until someone was granted it", and the central control not
+  // actually central. Grants are never deleted here; they simply stop
+  // resolving, and start again if the course is re-allowed.
+  try {
+    const licensed = await q<{ course_id: string }>(
+      `select a.course_id
+         from simblip_course_allowances a
+         join simblip_profiles p on p.institution_id = a.institution_id
+        where p.id = $1`,
+      [sub]
+    )
+    const allow = new Set(licensed.map((l) => l.course_id))
+    ids = ids.filter((id) => allow.has(id))
+  } catch (e) {
+    // No allowances table yet: this tier is not deployed, so grants stand on
+    // their own exactly as they did before it existed.
+    if ((e as { code?: string }).code !== '42P01') throw e
+  }
+
+  return ids
 }

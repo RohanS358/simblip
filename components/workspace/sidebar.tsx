@@ -1,5 +1,7 @@
 'use client'
 
+import dynamic from 'next/dynamic'
+
 // The left dock's content — a permanently fixed rail (Notebook / Components /
 // Tools / Library, with the institution mark on top) plus whichever ONE
 // section is open. Replaces the old permanent 54/46 split between the
@@ -40,15 +42,20 @@ import {
   type SidebarSectionId,
 } from '@/lib/store/sidebar-sections'
 import { NotebookPanel } from './notebook-panel'
-import { AiPanel } from './ai-panel'
-import { Palette } from './palette'
-import { ToolsPanel } from './tools-panel'
-import { UploadsPanel } from './uploads-panel'
-import { LibraryPanel } from './library-panel'
-import { InspectorPane } from './inspector'
-import { TocPanel } from './toc-panel'
-import { CoursesPanel } from './courses-panel'
 import { cn } from '@/lib/utils'
+
+// Every section but the notebook tree loads the first time it opens. The AI
+// panel alone pulled the whole tool registry (lesson director, the C++
+// interpreter, zod schemas, the SimScript corpus) into every notebook; the
+// inspector is the largest panel in the app.
+const AiPanel = dynamic(() => import('./ai-panel').then((m) => m.AiPanel), { ssr: false })
+const Palette = dynamic(() => import('./palette').then((m) => m.Palette), { ssr: false })
+const ToolsPanel = dynamic(() => import('./tools-panel').then((m) => m.ToolsPanel), { ssr: false })
+const UploadsPanel = dynamic(() => import('./uploads-panel').then((m) => m.UploadsPanel), { ssr: false })
+const LibraryPanel = dynamic(() => import('./library-panel').then((m) => m.LibraryPanel), { ssr: false })
+const TocPanel = dynamic(() => import('./toc-panel').then((m) => m.TocPanel), { ssr: false })
+const CoursesPanel = dynamic(() => import('./courses-panel').then((m) => m.CoursesPanel), { ssr: false })
+const InspectorPane = dynamic(() => import('./inspector').then((m) => m.InspectorPane), { ssr: false })
 
 // Rail thickness comes from railNav's own classes (w-[52px] column on
 // desktop, a bar on phone) — no computed widths anymore; the pane's fold

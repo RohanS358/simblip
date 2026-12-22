@@ -1,9 +1,13 @@
 'use client'
 
 import type { ObjectRendererProps } from './types'
-import { FileObject } from './file-view'
+import dynamic from 'next/dynamic'
 import { RichTextArea, FILLS } from './text'
 import { cn } from '@/lib/utils'
+
+// Attached-file notes (PDF/doc/sheet viewers) are rare; their renderers load
+// on first use instead of riding along with every sticky note.
+const FileObject = dynamic(() => import('./file-view').then((m) => m.FileObject), { ssr: false })
 
 export function NoteObject(props: ObjectRendererProps) {
   // Session document elements ride the note kind (HTML surface on canvas).

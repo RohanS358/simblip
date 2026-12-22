@@ -26,7 +26,7 @@ import {
 } from 'next/font/google'
 import { ConsentedAnalytics } from '@/components/legal/consented-analytics'
 import { TermsGate } from '@/components/legal/terms-gate'
-import { StorageNotice } from '@/components/legal/storage-notice'
+import { StorageNoticeGate } from '@/components/legal/storage-notice-gate'
 import { ThemeProvider } from '@/components/theme-provider'
 import { PwaRegister } from '@/components/pwa-register'
 import { WheelToHorizontal } from '@/components/wheel-to-horizontal'
@@ -256,7 +256,7 @@ export default async function RootLayout({
           {/* Terms first, then the storage notice — both no-op until an
               account is signed in, and both skip room-board displays. */}
           <TermsGate />
-          <StorageNotice />
+          <StorageNoticeGate />
           <RouteLoader />
           <Toaster position="bottom-right" />
         </ThemeProvider>

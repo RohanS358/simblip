@@ -1,5 +1,10 @@
 'use client'
 
+import dynamic from 'next/dynamic'
+import { lazyWhen } from '@/components/workspace/lazy-when'
+import { useLesson } from '@/lib/lesson/store'
+import { useWalkthroughStore } from '@/lib/store/walkthrough-store'
+
 // The virtual classroom board. Each physical room's display stays signed in
 // with its dedicated board account. Idle: room identity + the pairing QR
 // (always fixed bottom-left). A teacher scans the QR, picks a page, presses
@@ -33,8 +38,6 @@ import { Dock } from '@/components/workspace/dock'
 import { Sidebar, RailButton } from '@/components/workspace/sidebar'
 import { CommandPalette } from '@/components/workspace/command-palette'
 import { SettingsDialog } from '@/components/workspace/settings-dialog'
-import { WalkthroughOverlay } from '@/components/workspace/walkthrough-overlay'
-import { LessonPlayer } from '@/components/workspace/lesson-player'
 import { walkthroughEngine } from '@/lib/walkthrough/walkthrough-engine'
 import { Calculator } from '@/components/workspace/calculator'
 import { PageControlsMenu } from '@/components/workspace/page-controls-menu'
@@ -78,8 +81,12 @@ import type { BoardLiveServerMsg } from '@/lib/data/board-live-types'
 import { applyObjectPatch, diffObjects } from '@/lib/scene/diff'
 import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
-import { FileObject } from '@/components/objects/file-view'
 import { cn } from '@/lib/utils'
+
+// Same lazy split as the notebook shell (components/workspace/shell.tsx).
+const WalkthroughOverlay = lazyWhen(() => import('@/components/workspace/walkthrough-overlay').then((m) => m.WalkthroughOverlay), () => useWalkthroughStore((s) => s.active))
+const LessonPlayer = lazyWhen(() => import('@/components/workspace/lesson-player').then((m) => m.LessonPlayer), () => useLesson((s) => s.active || !!s.preparing))
+const FileObject = dynamic(() => import('@/components/objects/file-view').then((m) => m.FileObject), { ssr: false })
 
 // The board account has no real notebook tree, but DocView/PdfView resolve a
 // page's kind and sheets through workspace metadata — so a presented page is

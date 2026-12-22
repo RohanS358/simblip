@@ -37,7 +37,7 @@ import {
   type SurfaceBounds,
   type SurfaceGrid,
 } from '@/lib/render/surface-math'
-import { GRAPH_COLORS } from './graph'
+import { GRAPH_COLORS } from './graph-series'
 import { getString, type ObjectRendererProps } from './types'
 
 // Stable empty scope reference — see components/objects/table.tsx.

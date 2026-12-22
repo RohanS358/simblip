@@ -1,7 +1,13 @@
 // Self-hosted auth primitives: scrypt password hashes and HS256 JWTs signed
 // with AUTH_SECRET. Replaces Supabase GoTrue — no external service, no deps.
 
-import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'crypto'
+import { createHmac, randomBytes, scrypt, timingSafeEqual } from 'crypto'
+import { promisify } from 'util'
+
+// scrypt is deliberately ~50-100 ms of CPU. The sync form blocked the event
+// loop for that long, and Fluid Compute serves many requests per instance, so
+// every sign-in froze every other request on the same instance with it.
+const scryptAsync = promisify(scrypt) as (pw: string, salt: string, len: number) => Promise<Buffer>
 
 // SECURITY: the dev fallback below is a PUBLIC string in this repo — anyone
 // can forge a token with it, including `role: 'super_admin'`, which bypasses
@@ -41,9 +47,9 @@ function assertSignable(): void {
 
 // ── Passwords ───────────────────────────────────────────────────────────────
 
-export function hashPassword(password: string): string {
+export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16).toString('hex')
-  return `scrypt:${salt}:${scryptSync(password, salt, 64).toString('hex')}`
+  return `scrypt:${salt}:${(await scryptAsync(password, salt, 64)).toString('hex')}`
 }
 
 /** Minimum bar for a password set through a provisioning route. Returns a
@@ -55,11 +61,11 @@ export function passwordProblem(pw: unknown): string | null {
   return null
 }
 
-export function verifyPassword(password: string, stored: string | null | undefined): boolean {
+export async function verifyPassword(password: string, stored: string | null | undefined): Promise<boolean> {
   if (!stored) return false
   const [scheme, salt, hex] = stored.split(':')
   if (scheme !== 'scrypt' || !salt || !hex) return false
-  const a = scryptSync(password, salt, 64)
+  const a = await scryptAsync(password, salt, 64)
   const b = Buffer.from(hex, 'hex')
   return a.length === b.length && timingSafeEqual(a, b)
 }
