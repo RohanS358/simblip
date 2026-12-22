@@ -3,7 +3,7 @@
 // It used to live inside app/api/ai/route.ts, which meant it could only run on
 // a server. Moved here (verbatim in behaviour) so the same code runs in the
 // browser against the on-device model, and the route is left with what only a
-// server can do: caching, and picking Ollama or OpenRouter.
+// server can do: caching, and reaching Ollama.
 //
 // Pure: no store, no Next. Everything environmental arrives through RunDeps.
 

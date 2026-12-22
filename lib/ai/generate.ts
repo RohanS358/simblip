@@ -103,36 +103,6 @@ async function readNdjson(
   return full
 }
 
-/** OpenAI-compatible SSE: `data: {...}` lines, ending with `data: [DONE]`. */
-async function readSse(res: Response, onToken: (chunk: string) => void): Promise<string> {
-  const reader = res.body?.getReader()
-  if (!reader) return ''
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let full = ''
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split('\n')
-    buffer = lines.pop() ?? ''
-    for (const line of lines) {
-      const trimmed = line.trim()
-      if (!trimmed.startsWith('data:')) continue
-      const payload = trimmed.slice(5).trim()
-      if (payload === '[DONE]') continue
-      try {
-        const o = JSON.parse(payload) as { choices?: { delta?: { content?: string } }[] }
-        const piece = o.choices?.[0]?.delta?.content
-        if (piece) { full += piece; onToken(piece) }
-      } catch {
-        // ditto
-      }
-    }
-  }
-  return full
-}
-
 // ── Local: Ollama ───────────────────────────────────────────────────────────
 
 /** ~4 chars/token is the standard rough figure and is plenty here — this only
@@ -254,90 +224,14 @@ export const ollamaGenerator: SimScriptGenerator = makeOllamaGenerator(OLLAMA_SC
 export const ollamaExplainGenerator: SimScriptGenerator =
   OLLAMA_EXPLAIN_MODEL === OLLAMA_SCRIPT_MODEL ? ollamaGenerator : makeOllamaGenerator(OLLAMA_EXPLAIN_MODEL)
 
-// ── Hosted: OpenRouter ──────────────────────────────────────────────────────
-// OpenAI-compatible, so this is a plain fetch rather than another SDK — the
-// same "raw HTTP over a dependency" convention the rest of this project uses.
-// This is the only path that works for deployed users, who cannot run Ollama
-// at all. The ~1k-token prompt is what keeps the per-request cost negligible.
-
-const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
-const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL ?? 'openrouter/free'
-const OPENROUTER_TIMEOUT_MS = 60_000
-
-/** Bound to one hosted model, so the panel's picker can choose it. */
-export function makeOpenRouterGenerator(model: string = OPENROUTER_MODEL): SimScriptGenerator {
-  return {
-  name: `openrouter:${model}`,
-  async generate(system, user, onToken, shots, maxTokens) {
-    const key = process.env.OPENROUTER_API_KEY
-    if (!key) throw new GeneratorUnavailableError('OPENROUTER_API_KEY is not set')
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), OPENROUTER_TIMEOUT_MS)
-    try {
-      const res = await fetch(OPENROUTER_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${key}`,
-          // Optional attribution headers — they only affect OpenRouter's
-          // leaderboards, never routing or cost.
-          'HTTP-Referer': process.env.NEXT_PUBLIC_SITE_URL ?? 'https://simblip.rohan-singh.com.np',
-          'X-Title': 'SIMBLIP',
-        },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: 'system', content: system },
-            ...(shots ?? []),
-            { role: 'user', content: user },
-          ],
-          temperature: 0.2,
-          max_tokens: maxTokens ?? EXPLAIN_TOKENS,
-          stream: !!onToken,
-        }),
-        signal: controller.signal,
-      })
-      if (!res.ok) {
-        const text = await res.text().catch(() => '')
-        throw new Error(`OpenRouter responded ${res.status}${text ? `: ${text.slice(0, 200)}` : ''}`)
-      }
-      if (!onToken) {
-        const json = (await res.json()) as { choices?: { message?: { content?: string } }[] }
-        return json.choices?.[0]?.message?.content ?? ''
-      }
-      // OpenAI-compatible SSE: `data: {...}` lines, terminated by `data: [DONE]`.
-      return await readSse(res, onToken)
-    } catch (e) {
-      if (e instanceof Error && e.name === 'AbortError') {
-        throw new GeneratorUnavailableError(`OpenRouter timed out after ${OPENROUTER_TIMEOUT_MS / 1000}s`)
-      }
-      if (e instanceof GeneratorUnavailableError) throw e
-      throw new GeneratorUnavailableError(
-        `OpenRouter request failed: ${e instanceof Error ? e.message : String(e)}`
-      )
-    }
-  },
-  }
-}
-
-/** The default hosted generator — what everything picks up when the user has
- *  not chosen a model. */
-export const openRouterGenerator: SimScriptGenerator = makeOpenRouterGenerator()
-
-/**
- * Which backend to use.
- *
- * Local when it is actually reachable (free, private, works offline), hosted
- * otherwise — which is the deployed case, where Ollama does not exist. The
- * probe is a cheap GET with a short timeout so a missing local server costs
- * ~200ms, not a full request timeout.
- */
-/** Which lane is asking. Only affects WHICH local model is chosen; the
- *  hosted fallback is one model either way (OpenRouter bills per token, and
- *  splitting that has no upside). Defaults to 'script' so existing callers
- *  keep the behaviour they had. */
+/** Which lane is asking. Only affects WHICH local model is chosen. Defaults to 'script'. */
 export type Lane = 'script' | 'explain'
 
+/**
+ * The server's model: Ollama, when one is reachable (a dev machine, or OLLAMA_HOST pointing at an AI server).
+ * There is NO hosted fallback: students run the assistant in their own browser (lib/ai/engine), so a server with no
+ * Ollama says so and the panel offers the on-device download instead.
+ */
 export async function pickGenerator(
   lane: Lane = 'script',
   /** Explicit local model, chosen by the user in the AI panel. Ignored when
@@ -349,9 +243,6 @@ export async function pickGenerator(
     : lane === 'explain'
       ? ollamaExplainGenerator
       : ollamaGenerator
-  if (process.env.AI_BACKEND === 'openrouter') {
-    return model ? makeOpenRouterGenerator(model) : openRouterGenerator
-  }
   if (process.env.AI_BACKEND === 'ollama') return local
   try {
     const controller = new AbortController()
@@ -360,10 +251,14 @@ export async function pickGenerator(
     clearTimeout(timer)
     if (res.ok) return local
   } catch {
-    // not running locally — fall through
+    // no Ollama here
   }
-  return model ? makeOpenRouterGenerator(model) : openRouterGenerator
+  throw new GeneratorUnavailableError(NO_SERVER_MODEL)
 }
+
+/** What a student sees when the server has no model — the deployed case. */
+export const NO_SERVER_MODEL =
+  'The assistant runs on your own device. Download the on-device model from the card above (one time, then it works offline), and ask again.'
 
 // ── The pipeline ────────────────────────────────────────────────────────────
 
@@ -522,30 +417,14 @@ async function warmOne(model: string): Promise<void> {
   }
 }
 
-/** What the panel's model picker may offer.
- *
- *  Only the LIVE backend's models: local when Ollama is reachable, the
- *  OpenRouter catalogue otherwise. Offering both would let the user pick a
- *  name the active backend has never heard of.
- *
- *  The hosted catalogue is fetched once per server process — it is ~680KB of
- *  JSON and changes daily at most, so re-fetching it per panel open would be
- *  pure waste. */
-let hostedCache: { at: number; models: string[] } | null = null
-
-export async function listModels(): Promise<{
-  backend: 'ollama' | 'openrouter'
-  models: string[]
-  default: string
-}> {
+/** What the panel's model picker may offer: the models a reachable Ollama has pulled, or none (on-device only). */
+export async function listModels(): Promise<{ backend: 'ollama' | 'device'; models: string[]; default: string }> {
   const local = await ollamaTags()
-  if (local) return { backend: 'ollama', models: local, default: OLLAMA_SCRIPT_MODEL }
-  return { backend: 'openrouter', models: await openRouterModels(), default: OPENROUTER_MODEL }
+  return local ? { backend: 'ollama', models: local, default: OLLAMA_SCRIPT_MODEL } : { backend: 'device', models: [], default: '' }
 }
 
 /** Model names Ollama has pulled, or null when no local server answered. */
 async function ollamaTags(): Promise<string[] | null> {
-  if (process.env.AI_BACKEND === 'openrouter') return null
   try {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 800)
@@ -556,22 +435,5 @@ async function ollamaTags(): Promise<string[] | null> {
     return (json.models ?? []).map((m) => m.name).filter((n): n is string => !!n).sort()
   } catch {
     return null
-  }
-}
-
-async function openRouterModels(): Promise<string[]> {
-  if (hostedCache && Date.now() - hostedCache.at < 6 * 60 * 60 * 1000) return hostedCache.models
-  try {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 5000)
-    const res = await fetch('https://openrouter.ai/api/v1/models', { signal: controller.signal })
-    clearTimeout(timer)
-    if (!res.ok) return hostedCache?.models ?? []
-    const json = (await res.json()) as { data?: { id?: string }[] }
-    const models = (json.data ?? []).map((m) => m.id).filter((id): id is string => !!id).sort()
-    hostedCache = { at: Date.now(), models }
-    return models
-  } catch {
-    return hostedCache?.models ?? []
   }
 }

@@ -171,8 +171,8 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
   const setAuto = useAiChat((s) => s.setAuto)
   const model = useAiChat((s) => s.model)
   const setModel = useAiChat((s) => s.setModel)
-  // What the live backend offers — local Ollama models when one is running,
-  // the OpenRouter catalogue when deployed. Fetched once per panel mount:
+  // What the server offers — local Ollama models when one is running, none when deployed (the assistant then runs on
+  // the student's device). Fetched once per panel mount:
   // the list changes when a model is pulled, not while you are typing.
   const [models, setModels] = useState<{ backend: string; models: string[]; default: string }>({
     backend: '',
@@ -913,7 +913,7 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
               <SelectTrigger
                 size="sm"
                 aria-label="Model"
-                title={`Which model answers — running ${models.backend === 'ollama' ? 'locally' : 'on OpenRouter'}`}
+                title={`Which model answers — ${models.backend === 'ollama' ? 'running on this machine' : 'on your device'}`}
                 className="h-6 min-w-0 max-w-[10rem] gap-1 border-0 bg-transparent px-1.5 text-ui-xs font-medium text-muted-foreground shadow-none hover:bg-accent/60 hover:text-foreground"
               >
                 <SelectValue placeholder={models.default} />

@@ -13,7 +13,7 @@ const bodySchema = z.object({
 
 const upstream = () => {
   const host = process.env.OLLAMA_HOST
-  if (!host || process.env.AI_BACKEND === 'openrouter') return null
+  if (!host) return null
   return { host, headers: { 'Content-Type': 'application/json', ...(process.env.OLLAMA_API_KEY ? { Authorization: `Bearer ${process.env.OLLAMA_API_KEY}` } : {}) } }
 }
 

@@ -1,6 +1,6 @@
 // AI gateway — the SERVER backend. The lane logic lives in lib/ai/run.ts and
 // is shared with the browser, where the on-device model runs the same code.
-// What stays here is what only a server can do: reach Ollama or OpenRouter,
+// What stays here is what only a server can do: reach Ollama (when one is reachable),
 // and memoize generations in Redis.
 //
 // NOTHING here touches the canvas. The route returns verified script text, and

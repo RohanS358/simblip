@@ -7,8 +7,8 @@
 // Keep this factual. Every claim below was checked against the code:
 // sessions live in localStorage (lib/auth/store.ts), data goes to the
 // self-hosted Postgres gateway (app/api/pg), files to blob storage, realtime
-// through Redis, AI to a self-hosted Ollama host — or OpenRouter when the
-// operator sets AI_BACKEND=openrouter (lib/ai/generate.ts) — and web pages
+// through Redis, AI on the student's own device (lib/ai/engine) or a self-hosted Ollama host (lib/ai/generate.ts;
+// there is no third-party AI provider), and web pages
 // opened in a Web tab are fetched through /api/web-proxy.
 
 /**
@@ -145,7 +145,7 @@ export const DATA_CATEGORIES: readonly DataCategory[] = [
     what: 'The text you type into the AI assistant and the simulation it returns.',
     why: 'To turn your description into a working simulation.',
     where:
-      'Sent to the model host configured by your operator. In the standard deployment that is an Ollama machine the operator runs. If the operator switches on the OpenRouter backend instead, prompts go to OpenRouter and the model provider it routes them to, under their terms — some free models there may log prompts. Do not put personal information in AI prompts.',
+      'Processed on your own device by the on-device model, or by an Ollama machine your operator runs. Voice questions are transcribed and spoken on your device; audio is not uploaded. No third-party AI provider receives your prompts.',
     retention: 'Processed for the request. The resulting simulation is saved with your page.',
   },
   {
