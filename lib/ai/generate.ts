@@ -124,6 +124,13 @@ export const SCRIPT_TOKENS = 700
  *  answers in the course's own question set with headroom. */
 export const EXPLAIN_TOKENS = 2000
 
+/** Ollama RELOADS a model whenever num_ctx changes (measured: 8.4 s for the 0.6B scene model), so sizing the context
+ *  to each prompt reloaded it every time requests alternated between short and long. One fixed size covers a normal
+ *  question plus a full answer, matches the warm-up, and fits both lanes' models on an 8 GB card; only a prompt that
+ *  genuinely does not fit pays for a bigger one. */
+export const BASE_CTX = 4096
+export const ctxFor = (need: number) => (need <= BASE_CTX ? BASE_CTX : nextPow2(need))
+
 const OLLAMA_HOST = process.env.OLLAMA_HOST ?? 'http://localhost:11434'
 /** Set when OLLAMA_HOST is the separate AI server (ai-server/), which requires a bearer key. */
 const ollamaAuth = (): Record<string, string> => (process.env.OLLAMA_API_KEY ? { Authorization: `Bearer ${process.env.OLLAMA_API_KEY}` } : {})
@@ -187,7 +194,7 @@ export function makeOllamaGenerator(model: string): SimScriptGenerator {
           // otherwise a longer answer silently pushes the prompt out.
           options: {
             temperature: 0.2,
-            num_ctx: nextPow2(estimateTokens(system + user) + (maxTokens ?? SCRIPT_TOKENS) + 512),
+            num_ctx: ctxFor(estimateTokens(system + user) + (maxTokens ?? SCRIPT_TOKENS) + 512),
             num_predict: maxTokens ?? SCRIPT_TOKENS,
           },
         }),
@@ -409,7 +416,7 @@ async function warmOne(model: string): Promise<void> {
         messages: [{ role: 'user', content: 'hi' }],
         stream: false,
         keep_alive: '30m',
-        options: { num_predict: 1, num_ctx: 4096 },
+        options: { num_predict: 1, num_ctx: BASE_CTX },
       }),
     })
   } catch {

@@ -7,6 +7,8 @@
 
 import { PX_PER_M } from '@/lib/scene/units'
 
+const WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, fifteen: 15, twenty: 20, thirty: 30, forty: 40, 'forty-five': 45, fifty: 50, sixty: 60 }
+
 const clean = (s: string) =>
   s
     .replace(/\\text\s*\{([^}]*)\}/g, '$1')
@@ -14,6 +16,10 @@ const clean = (s: string) =>
     .replace(/\\\(|\\\)|\\\[|\\\]|\$/g, ' ')
     .replace(/\\theta|\\mu|\\cdot/g, (m) => (m === '\\theta' ? 'theta' : m === '\\mu' ? 'mu' : ' '))
     .replace(/m\s*\/\s*s\s*\^\s*\{?2\}?/g, 'm/s2')
+    // Spoken questions (Whisper) and plain typing: "four kilogram", "a 4-kilogram block", "35-degree", "2 metres".
+    .replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty|thirty|forty-five|forty|fifty|sixty)\b/gi, (w) => String(WORDS[w.toLowerCase()]))
+    .replace(/(\d)\s*-\s*(?=[a-z])/gi, '$1 ')
+    .replace(/\bkilo ?grams?\b/gi, 'kg')
     .replace(/\s+/g, ' ')
 
 const N = String.raw`(\d+(?:\.\d+)?)`
@@ -39,8 +45,11 @@ function incline(t: string): string | null {
   if (m === null || theta === null || m <= 0 || theta < 5 || theta > 75) return null
   const g = gOf(t)
   const slippery = /\b(frictionless|smooth|no friction|without friction|friction[- ]free)\b/i.test(t)
-  const mu = pick(t, new RegExp(String.raw`(?:coefficient of (?:kinetic |static )?friction|friction coefficient|mu)\s*(?:=|of|is)?\s*${N}`, 'i')) ?? (slippery ? 0 : null)
-  if (mu === null) return null // friction mentioned without a value, or never mentioned: not ours to guess
+  // Textbook convention: friction never mentioned means frictionless. Mentioned without a number ("a rough incline")
+  // is not ours to guess.
+  const saysFriction = /\b(friction|rough|coefficient|mu)\b|μ/i.test(t)
+  const mu = pick(t, new RegExp(String.raw`(?:coefficient of (?:kinetic |static )?friction|friction coefficient|mu)\s*(?:=|of|is)?\s*${N}`, 'i')) ?? (slippery || !saysFriction ? 0 : null)
+  if (mu === null) return null
   const held = /\bhorizontal\b[^.?]{0,40}\b(cable|rope|string|force|push|pull)/i.test(t) || /\b(cable|rope|string)\b[^.?]{0,40}\bhorizontal/i.test(t)
   if (held && mu !== 0) return null
 
