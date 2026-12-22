@@ -1,7 +1,8 @@
 "use client"
 
 import { cn } from "@/lib/utils"
-import { StickToBottom } from "use-stick-to-bottom"
+import { useEffect } from "react"
+import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
 
 export type ChatContainerRootProps = {
   children: React.ReactNode
@@ -65,3 +66,15 @@ function ChatContainerScrollAnchor({
 }
 
 export { ChatContainerRoot, ChatContainerContent, ChatContainerScrollAnchor }
+
+/** Jump back to the newest message whenever `signal` changes (a new message, a reply finishing) — even if the reader
+ *  had scrolled up. Streaming text then keeps it pinned, because scrolling to the bottom re-engages the stick. */
+function ChatContainerFollow({ signal }: { signal: unknown }) {
+  const { scrollToBottom } = useStickToBottomContext()
+  useEffect(() => {
+    void scrollToBottom({ animation: "smooth" })
+  }, [signal, scrollToBottom])
+  return null
+}
+
+export { ChatContainerFollow }

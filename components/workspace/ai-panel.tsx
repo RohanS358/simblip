@@ -47,7 +47,7 @@ import {
 import { toast } from 'sonner'
 import { MicButton } from './mic-button'
 import { CallBar, CallButton } from './call-bar'
-import { ChatContainerContent, ChatContainerRoot } from '@/components/ui/chat-container'
+import { ChatContainerContent, ChatContainerFollow, ChatContainerRoot } from '@/components/ui/chat-container'
 import { Message, MessageContent } from '@/components/ui/message'
 import {
   PromptInput, PromptInputAction, PromptInputActions, PromptInputTextarea,
@@ -657,6 +657,8 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
       {/* Thread */}
       <div className="relative min-h-0 min-w-0 flex-1">
         <ChatContainerRoot className="h-full">
+          {/* New message or a reply finishing: bring the newest into view. */}
+          <ChatContainerFollow signal={`${turns.length}:${turns.at(-1)?.status ?? ''}`} />
           <ChatContainerContent className="space-y-4 p-3">
             {empty ? (
               <div className="flex flex-col gap-3 pt-6">
@@ -876,7 +878,8 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
               </div>
             </div>
             {/* Ask out loud: Whisper transcribes on this device, and the question is sent as if typed. */}
-            <MicButton disabled={busy} onText={(t) => void send(t)} />
+            {/* What was heard goes into the box to read and correct first; Enter sends it. */}
+            <MicButton disabled={busy} onText={(t) => setInput((cur) => (cur.trim() ? `${cur.trim()} ${t}` : t))} />
             <CallButton send={(t) => void sendRef.current(t)} abort={() => abortRef.current?.abort()} />
             <PromptInputAction tooltip={busy ? 'Stop' : 'Send'}>
               <Button

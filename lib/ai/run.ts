@@ -220,7 +220,7 @@ export async function runAi(req: AiRequest, deps: RunDeps): Promise<void> {
   const chat = !req.tool && !req.rawSystem && !req.reading ? smallTalk(req.prompt) : null
   if (chat) {
     emit({ event: 'intent', data: 'explain' })
-    return done({ message: chat, answer: chat })
+    return done({ message: '', answer: chat }) // the answer IS the reply; a status line would repeat it
   }
 
   const runExplain = async (onToken?: (c: string) => void) =>
