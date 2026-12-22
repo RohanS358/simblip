@@ -46,6 +46,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { MicButton } from './mic-button'
+import { CallBar, CallButton } from './call-bar'
 import { ChatContainerContent, ChatContainerRoot } from '@/components/ui/chat-container'
 import { Message, MessageContent } from '@/components/ui/message'
 import {
@@ -478,6 +479,9 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
           history: useAiChat
             .getState()
             .turns.filter((t) => t.id !== turnId && t.status === 'ok')
+            // Only the tail: the server reads the last 3 turns and REJECTS more than 20, which broke every message
+            // once a thread passed 20 answers.
+            .slice(-6)
             .map((t) => ({ prompt: t.prompt, answer: t.answer, script: t.script })),
           pageContext: buildPageContext(pageId),
         }
@@ -553,6 +557,10 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
     },
     [busy, addTurn, patchTurn, pageId, auto, model, runScript, attachments, useContext, teacher]
   )
+
+  // The call holds on to a send function for its whole length; this keeps it pointed at the current one.
+  const sendRef = useRef(send)
+  sendRef.current = send
 
   const empty = turns.length === 0
 
@@ -792,6 +800,7 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
             ))}
           </div>
         )}
+        <CallBar />
         <PromptInput
           value={input}
           onValueChange={setInput}
@@ -868,6 +877,7 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
             </div>
             {/* Ask out loud: Whisper transcribes on this device, and the question is sent as if typed. */}
             <MicButton disabled={busy} onText={(t) => void send(t)} />
+            <CallButton send={(t) => void sendRef.current(t)} abort={() => abortRef.current?.abort()} />
             <PromptInputAction tooltip={busy ? 'Stop' : 'Send'}>
               <Button
                 size="icon-sm"

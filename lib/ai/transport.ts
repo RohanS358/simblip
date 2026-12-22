@@ -63,13 +63,26 @@ setToolGenerator(async () => {
  *  (`awaitWrap`) was missing at runtime in the browser build, and a plain
  *  loop is simpler anyway. */
 async function readSse(res: Response, onEvent: (e: AiEvent) => void): Promise<void> {
+  // A rejected request (400, 503…) has a JSON body and no events: without this the turn waited forever.
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string; message?: string } | null
+    throw new Error(body?.message ?? body?.error ?? `The assistant failed (${res.status}).`)
+  }
   const reader = res.body?.getReader()
   if (!reader) throw new Error('No response body')
   const decoder = new TextDecoder()
   let buffer = ''
+  let finished = false
+  const emit = (e: AiEvent) => {
+    if (e.event === 'done') finished = true
+    onEvent(e)
+  }
   for (;;) {
     const { done, value } = await reader.read()
-    if (done) return
+    if (done) {
+      if (!finished) throw new Error('The assistant stopped before answering. Try again.')
+      return
+    }
     buffer += decoder.decode(value, { stream: true })
     const frames = buffer.split('\n\n')
     buffer = frames.pop() ?? ''
@@ -77,7 +90,7 @@ async function readSse(res: Response, onEvent: (e: AiEvent) => void): Promise<vo
       const event = /^event:\s*(.+)$/m.exec(frame)?.[1]
       const raw = /^data:\s*([\s\S]*)$/m.exec(frame)?.[1]
       if (!event || raw === undefined) continue
-      onEvent({ event, data: JSON.parse(raw) } as AiEvent)
+      emit({ event, data: JSON.parse(raw) } as AiEvent)
     }
   }
 }

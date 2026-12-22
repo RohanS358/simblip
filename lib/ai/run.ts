@@ -16,6 +16,7 @@ import { classifyIntent, type Intent } from '@/lib/ai/route-intent'
 import { generateEditPlan, EditFailedError } from '@/lib/ai/edit'
 import { explain, EXPLAIN_SYSTEM_PROMPT } from '@/lib/ai/explain'
 import { readingSchema, diagramFor, recipeFor } from '@/lib/ai/question-diagram'
+import { smallTalk } from '@/lib/ai/small-talk'
 
 export const aiRequestSchema = z.object({
   prompt: z.string().min(1).max(4000),
@@ -214,6 +215,13 @@ export async function runAi(req: AiRequest, deps: RunDeps): Promise<void> {
   const userPrompt = composePrompt(req)
   const system = systemPrompt(req.pageContext, req.pageSurface)
   const done = (data: AiResponse) => emit({ event: 'done', data })
+
+  // Small talk needs no model: answered instantly, and never with a read-out of the page.
+  const chat = !req.tool && !req.rawSystem && !req.reading ? smallTalk(req.prompt) : null
+  if (chat) {
+    emit({ event: 'intent', data: 'explain' })
+    return done({ message: chat, answer: chat })
+  }
 
   const runExplain = async (onToken?: (c: string) => void) =>
     explain(userPrompt, { generator: await deps.explain(), onToken, systemPrompt: EXPLAIN_SYSTEM_PROMPT, names: req.pageNames })
