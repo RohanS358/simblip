@@ -13,6 +13,7 @@ import { continueLesson } from '@/lib/lesson/controller'
 import { answerChip, askAbout, submitQuestion } from '@/lib/lesson/tutor'
 import { getElement } from '@/lib/physics/world'
 import { useTutor, type Ring } from '@/lib/lesson/tutor-store'
+import { MicButton } from './mic-button'
 
 interface Rect { left: number; top: number; width: number; height: number }
 type Pt = { x: number; y: number }
@@ -98,6 +99,7 @@ export function TutorReplies() {
           placeholder="Type your question…"
           className="min-w-0 flex-1 bg-transparent px-2 text-ui-md outline-none placeholder:text-muted-foreground"
         />
+        <MicButton onText={(t) => { submitQuestion(t); setText('') }} />
         <Button type="submit" size="sm" className="h-8 px-3 text-ui-xs" disabled={!text.trim()}>Ask</Button>
         <Button type="button" size="sm" variant="ghost" className="h-8 px-2.5 text-ui-xs" onClick={() => submitQuestion('')}>Never mind</Button>
       </form>

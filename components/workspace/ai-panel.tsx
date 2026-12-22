@@ -45,6 +45,7 @@ import {
   ArrowUp, BrainCircuit, Check, Copy, GraduationCap, History, Loader2, Paperclip, Plus, Presentation as PresentationIcon, RotateCcw, Square, SquarePen, Trash2, X,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { MicButton } from './mic-button'
 import { ChatContainerContent, ChatContainerRoot } from '@/components/ui/chat-container'
 import { Message, MessageContent } from '@/components/ui/message'
 import {
@@ -865,6 +866,8 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
                 )}
               </div>
             </div>
+            {/* Ask out loud: Whisper transcribes on this device, and the question is sent as if typed. */}
+            <MicButton disabled={busy} onText={(t) => void send(t)} />
             <PromptInputAction tooltip={busy ? 'Stop' : 'Send'}>
               <Button
                 size="icon-sm"
