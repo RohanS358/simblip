@@ -46,7 +46,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { MicButton, type Dictation } from './mic-button'
-import { finishTurn } from '@/lib/ai/call'
+import { finishTurn, useCall } from '@/lib/ai/call'
 import { CallBar, CallButton } from './call-bar'
 import { ChatContainerContent, ChatContainerFollow, ChatContainerRoot } from '@/components/ui/chat-container'
 import { Message, MessageContent } from '@/components/ui/message'
@@ -178,6 +178,7 @@ function threadContext(pageId: string | null, turnId?: string) {
       .slice(-6)
       .map((t) => ({ prompt: t.prompt, answer: t.answer, script: t.script })),
     pageContext: buildPageContext(pageId),
+    ...(useCall.getState().phase !== 'off' ? { voice: true } : {}),
   }
 }
 
@@ -291,16 +292,20 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
   const [engaged, setEngaged] = useState(false)
   /** Speaking into the box: the words come first, so reading ahead waits. */
   const [dictating, setDictating] = useState(false)
+  const onCall = useCall((s) => s.phase !== 'off')
+  /** Speech comes first here too: hearing the student and reading ahead on one processor starve each other. */
+  const speaking = useCall((s) => s.phase === 'hearing' || s.phase === 'transcribing')
+  useEffect(() => { if (speaking) stopWarming() }, [speaking])
   const onDevice = route.where === 'device'
   useEffect(() => {
-    if (!engaged || !onDevice || busy || dictating || teacher || attachments.length > 0 || input.trimStart().startsWith('/')) return
+    if (!engaged || !onDevice || busy || dictating || speaking || teacher || attachments.length > 0 || input.trimStart().startsWith('/')) return
     const id = setTimeout(() => {
       const prompt = input.trim()
       const page = useContext && !READ_KINDS.has(pageKind) ? buildPanelContext(pageId, pageKind, prompt) : null
       void warmAi({ prompt, ...(page ?? {}), ...threadContext(pageId) })
     }, input.trim() ? 500 : 0)
     return () => clearTimeout(id)
-  }, [engaged, onDevice, busy, dictating, teacher, attachments, input, pageId, pageKind, useContext])
+  }, [engaged, onDevice, busy, dictating, speaking, onCall, teacher, attachments, input, pageId, pageKind, useContext])
 
   /** Run a script onto the canvas, its (0,0) landing at `origin`'s top-left
    *  rather than guessing — callers that want the result CENTERED on the

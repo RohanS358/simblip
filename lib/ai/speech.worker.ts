@@ -32,7 +32,7 @@ self.onmessage = async (e: MessageEvent<{ id: number; audio?: Float32Array; devi
   const post = (m: Record<string, unknown>) => self.postMessage({ id, ...m })
   try {
     // No audio: just get ready, the live model first.
-    if (!audio) { await load('live', device, () => {}); await load('final', device, () => {}); return post({ type: 'done', text: '' }) }
+    if (!audio) { await load('live', device, () => {}); if (!live) await load('final', device, () => {}); return post({ type: 'done', text: '' }) }
     const asr = await load(live ? 'live' : 'final', device, (p) => {
       if (p.status === 'progress_total') post({ type: 'progress', phase: 'getting the speech model ready', progress: p.progress / 100 })
     })

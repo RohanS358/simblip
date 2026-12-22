@@ -54,11 +54,13 @@ export function transcribe(blob: Blob, onProgress?: SpeechProgress, live = false
 const getWorker = () => (worker ??= new Worker(new URL('./speech.worker.ts', import.meta.url), { type: 'module' }))
 
 /** Load the speech models before they are needed (the pointer is on the mic button), so the first words appear at once. */
-export async function prepareSpeech(): Promise<void> {
+export async function prepareSpeech(only?: 'live'): Promise<void> {
   const dev = await pickDevice()
-  if (!prepared) (prepared = true), getWorker().postMessage({ id: ++seq, device: dev })
+  if (prepared === 'all' || prepared === only) return
+  prepared = only ?? 'all'
+  getWorker().postMessage({ id: ++seq, device: dev, live: only === 'live' })
 }
-let prepared = false
+let prepared: 'live' | 'all' | undefined
 
 async function transcribeNow(blob: Blob, onProgress?: SpeechProgress, live = false): Promise<string> {
   const [audio, dev] = await Promise.all([toSamples(blob), pickDevice()])

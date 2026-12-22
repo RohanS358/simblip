@@ -4,7 +4,7 @@
 // lib/tts/neural.ts), otherwise the same Kokoro model running in the browser (browser-voice.worker.ts). Used by the
 // voice call; resolves when the line has finished playing, or at once after stopSpeaking().
 
-import { neuralAvailable, speakNeural, stopNeural, useVoicePrefs } from './neural'
+import { neuralAvailable, prefetch, speakNeural, stopNeural, useVoicePrefs } from './neural'
 import { speakable } from './speakable'
 
 let worker: Worker | null = null
@@ -15,7 +15,7 @@ let playing: AudioBufferSourceNode | null = null
 let release: (() => void) | null = null
 
 const pickDevice = (): Promise<'webgpu' | 'wasm'> =>
-  (device ??= import('@/lib/ai/engine/speech-device').then(({ speechDevice }) => speechDevice()).catch((): 'webgpu' | 'wasm' => 'wasm'))
+  (device ??= import('@/lib/ai/engine/probe').then(({ probeCapabilities }) => probeCapabilities()).then((c): 'webgpu' | 'wasm' => (c.webgpu ? 'webgpu' : 'wasm')).catch((): 'webgpu' | 'wasm' => 'wasm'))
 
 /** Must be called from a click (autoplay rules): the call's start button does it. */
 export function unlockAudio(): AudioContext {
@@ -41,6 +41,55 @@ async function synthInBrowser(text: string, onLoad?: (p: number) => void): Promi
     w.addEventListener('message', onMsg)
     w.postMessage({ id, text, voice: useVoicePrefs.getState().voice, device: dev })
   })
+}
+
+/** Load the voice before the first line is due (a call has started). Nothing to do when a speech server answers. */
+export async function prepareVoice(): Promise<void> {
+  if (!(await neuralAvailable())) await synthInBrowser('').catch(() => {})
+}
+
+/** Phrases short enough to be spoken soon. On a CPU the voice takes about as long to make as to play, so a long sentence made
+ *  whole is that many seconds of silence first. Cut at a comma or, failing that, before a joining word. Pure. */
+export function phrases(line: string, max = 60): string[] {
+  const out: string[] = []
+  let rest = line.trim()
+  while (rest.length > max) {
+    const head = rest.slice(0, max)
+    const comma = Math.max(...[', ', '; ', ': '].map((c) => head.lastIndexOf(c)))
+    const joint = Math.max(...[' and ', ' but ', ' so ', ' because ', ' which ', ' when ', ' while ', ' that ', ' then '].map((w) => head.lastIndexOf(w)))
+    const at = comma >= 12 ? comma + 1 : joint >= 12 ? joint : head.lastIndexOf(' ')
+    if (at <= 0) break
+    out.push(rest.slice(0, at).trim())
+    rest = rest.slice(at).trim()
+  }
+  if (rest) out.push(rest)
+  return out
+}
+
+type Clip = { samples: Float32Array; rate: number }
+/** Speech being made, by phrase, so a line queued behind another is ready when its turn comes. */
+const clips = new Map<string, Promise<Clip>>()
+/** Goes up when speech is stopped: whatever was on its way out must not be heard afterwards. */
+let stops = 0
+
+async function make(line: string, onLoad?: (p: number) => void): Promise<Promise<Clip>[]> {
+  const parts = (await pickDevice()) === 'wasm' ? phrases(line) : [line]
+  return parts.map((p) => {
+    let c = clips.get(p)
+    if (!c) {
+      clips.set(p, (c = synthInBrowser(p, onLoad)))
+      c.catch(() => clips.delete(p))
+    }
+    return c
+  })
+}
+
+/** Start making a line that will be spoken soon. */
+export async function upNext(text: string): Promise<void> {
+  const line = speakable(text)
+  if (!line) return
+  if (await neuralAvailable()) return prefetch([text])
+  await make(line)
 }
 
 function play(samples: Float32Array, rate: number): Promise<void> {
@@ -72,13 +121,20 @@ export async function say(text: string, onLoad?: (p: number) => void): Promise<v
       // server voice failed mid-call: fall through to the browser voice
     }
   }
-  const { samples, rate } = await synthInBrowser(line, onLoad)
-  return play(samples, rate)
+  const at = stops
+  for (const clip of await make(line, onLoad)) {
+    const { samples, rate } = await clip
+    if (stops !== at) return
+    await play(samples, rate)
+  }
 }
 
 /** Stop whatever is being said, now. */
 export function stopSpeaking() {
   stopNeural()
+  stops++
+  clips.clear()
+  worker?.postMessage({ cancel: seq })
   try {
     playing?.stop()
   } catch {

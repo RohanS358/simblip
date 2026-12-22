@@ -69,6 +69,13 @@ RULES
 - Do not invent values that were not given. If something is missing, say so and solve symbolically.
 - No preamble and no closing pleasantries. Start with the answer content.`
 
+/** For a voice call. The answer is heard, not read: no headings, no symbols to pronounce, and short enough to follow. It is also
+ *  a fifth of the reading, which on a laptop with no GPU is the difference between a conversation and a wait. */
+export const EXPLAIN_SYSTEM_VOICE = `You are a friendly engineering tutor on a voice call with a student. Your reply is read aloud. Answer in two or three short plain sentences, correct first and simple second. No headings, lists, symbols or code; say a formula in words, like "voltage equals current times resistance". For a calculation, say the formula and the result with its unit. Do not invent values.`
+
+/** Room for a few spoken sentences; a small model that rambles is cut off here. */
+export const VOICE_TOKENS = 200
+
 /** A section of a generated answer, ready to become one notebook object. */
 export interface AnswerBlock {
   kind: 'text' | 'formula'
@@ -312,6 +319,7 @@ export async function explain(
     names?: Record<string, string>
     /** What comes before the question, as chat turns: the page, then the conversation (lib/ai/run.ts conversation()). */
     prior?: { role: 'user' | 'assistant'; content: string }[]
+    maxTokens?: number
   }
 ): Promise<ExplainResult> {
   const raw = await opts.generator.generate(
@@ -321,7 +329,7 @@ export async function explain(
     opts.prior,
     // A derivation is far longer than a scene, and the SimScript-sized
     // default silently cut answers mid-word — see EXPLAIN_TOKENS.
-    EXPLAIN_TOKENS
+    opts.maxTokens ?? EXPLAIN_TOKENS
   )
   // The model picks the formula and substitutes correctly, then guesses the
   // digits — so recompute every completed substitution and correct the ones

@@ -14,7 +14,7 @@ import { generateSimScript, GenerationFailedError, GeneratorUnavailableError, ty
 import { sceneCard } from '@/lib/ai/simscript-corpus'
 import { classifyIntent, type Intent } from '@/lib/ai/route-intent'
 import { generateEditPlan, EditFailedError } from '@/lib/ai/edit'
-import { explain, EXPLAIN_SYSTEM_COMPACT, EXPLAIN_SYSTEM_PROMPT } from '@/lib/ai/explain'
+import { explain, EXPLAIN_SYSTEM_COMPACT, EXPLAIN_SYSTEM_PROMPT, EXPLAIN_SYSTEM_VOICE, VOICE_TOKENS } from '@/lib/ai/explain'
 import { readingSchema, diagramFor, recipeFor } from '@/lib/ai/question-diagram'
 import { smallTalk } from '@/lib/ai/small-talk'
 import { fewShotMessages } from '@/lib/ai/few-shot'
@@ -72,6 +72,8 @@ export const aiRequestSchema = z.object({
   pageNames: z.record(z.string(), z.string().max(80)).optional(),
   /** The teacher is switched on: answer as a lesson, with the open page as context. */
   teacher: z.boolean().optional(),
+  /** Asked in a voice call: the answer is spoken, so it is short and plain. */
+  voice: z.boolean().optional(),
   /** Earlier turns, oldest first. Only the tail is used — see HISTORY_TURNS. */
   history: z
     .array(
@@ -155,9 +157,9 @@ function isFollowUp(prompt: string, history: NonNullable<AiRequest['history']>):
 }
 
 /** What the assistant said on a turn, cut to a length worth re-sending. */
-function saidIn(h: NonNullable<AiRequest['history']>[number]): string {
+function saidIn(h: NonNullable<AiRequest['history']>[number], max = HISTORY_CHARS): string {
   const said = (h.answer ? tidyReply(h.answer) : (h.script ?? '')).trim()
-  return said.length > HISTORY_CHARS ? `${said.slice(0, HISTORY_CHARS)}…` : said
+  return said.length > max ? `${said.slice(0, max)}…` : said
 }
 
 export function withHistory(prompt: string, history?: AiRequest['history']): string {
@@ -176,6 +178,9 @@ export function withHistory(prompt: string, history?: AiRequest['history']): str
   ].join('\n')
 }
 
+/** Talking about what is on the screen. */
+const ABOUT_PAGE_RE = /\b(?:this|these|here|page|screen|board|notes?|slide|document|scene|simulation|circuit|graph|diagram|drawing|selected)\b/i
+
 type Turn = { role: 'user' | 'assistant'; content: string }
 
 const pageBlock = (req: AiRequest) => [
@@ -192,11 +197,13 @@ const pageBlock = (req: AiRequest) => [
  *  message, with the newest turn in the middle, made every question re-read the lot. */
 export function conversation(req: AiRequest): Turn[] {
   const out: Turn[] = []
-  if (req.pageDigest) out.push({ role: 'user', content: pageBlock(req) }, { role: 'assistant', content: 'I have read the page.' })
+  // Spoken: every extra line read is silence on the line. The page comes along only when it is what is being talked about.
+  const page = req.pageDigest && (!req.voice || ABOUT_PAGE_RE.test(req.prompt))
+  if (page) out.push({ role: 'user', content: pageBlock(req) }, { role: 'assistant', content: 'I have read the page.' })
   // An empty prompt is a warm-up before anything is typed: assume the thread goes on.
   if (!req.history?.length || (req.prompt && !isFollowUp(req.prompt, req.history))) return out
-  for (const h of req.history.slice(-HISTORY_TURNS)) {
-    const said = saidIn(h)
+  for (const h of req.history.slice(req.voice ? -2 : -HISTORY_TURNS)) {
+    const said = saidIn(h, req.voice ? 240 : HISTORY_CHARS)
     if (said) out.push({ role: 'user', content: h.prompt }, { role: 'assistant', content: said })
   }
   return out
@@ -205,7 +212,7 @@ export function conversation(req: AiRequest): Turn[] {
 /** The prompt worth reading BEFORE the student presses Send — exactly what runAi() would send on this device, so the work carries over.
  *  None when no model will be asked. Nothing typed yet: the answer lane, where most questions go. */
 export function warmPrompt(req: AiRequest): { role: 'system' | 'user' | 'assistant'; content: string }[] | null {
-  const answer = [{ role: 'system' as const, content: EXPLAIN_SYSTEM_COMPACT }, ...conversation(req), { role: 'user' as const, content: req.prompt }]
+  const answer = [{ role: 'system' as const, content: req.voice ? EXPLAIN_SYSTEM_VOICE : EXPLAIN_SYSTEM_COMPACT }, ...conversation(req), { role: 'user' as const, content: req.prompt }]
   const scene = () => [
     { role: 'system' as const, content: systemPrompt(req.pageContext, req.pageSurface, req.prompt) },
     ...fewShotMessages(composePrompt(req), req.shots),
@@ -275,7 +282,7 @@ export async function runAi(req: AiRequest, deps: RunDeps): Promise<void> {
   }
 
   const runExplain = async (onToken?: (c: string) => void) =>
-    explain(req.prompt, { generator: await deps.explain(), prior: conversation(req), onToken, systemPrompt: deps.compact ? EXPLAIN_SYSTEM_COMPACT : EXPLAIN_SYSTEM_PROMPT, names: req.pageNames })
+    explain(req.prompt, { generator: await deps.explain(), prior: conversation(req), onToken, maxTokens: req.voice ? VOICE_TOKENS : undefined, systemPrompt: req.voice ? EXPLAIN_SYSTEM_VOICE : deps.compact ? EXPLAIN_SYSTEM_COMPACT : EXPLAIN_SYSTEM_PROMPT, names: req.pageNames })
   // An exact recipe diagram beats a model-written one: the photo's reading first, then the request's own words.
   const recipe = (req.reading ? diagramFor(req.reading) : null) ?? recipeFor(req.prompt)
   const runScript = async (onToken?: (c: string) => void, repairs?: number) =>
@@ -295,7 +302,9 @@ export async function runAi(req: AiRequest, deps: RunDeps): Promise<void> {
       if (acted) return done(acted)
     }
 
-    const intent = pickIntent(req)
+    const picked = pickIntent(req)
+    // In a call the next question must not queue behind a simulation nobody asked for by name.
+    const intent = req.voice && picked === 'both' ? 'explain' : picked
     emit({ event: 'intent', data: intent })
 
     if (intent === 'edit') {

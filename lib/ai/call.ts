@@ -6,7 +6,7 @@
 
 import { create } from 'zustand'
 import { prepareSpeech, SLICE_MS, transcribe } from './speech'
-import { say, stopSpeaking, unlockAudio } from '@/lib/tts/say'
+import { prepareVoice, say, stopSpeaking, unlockAudio, upNext } from '@/lib/tts/say'
 import { useAiChat } from '@/lib/store/ai-chat'
 
 export type CallPhase = 'off' | 'listening' | 'hearing' | 'transcribing' | 'thinking' | 'speaking'
@@ -92,7 +92,7 @@ function record() {
   rec.start(SLICE_MS)
 }
 
-/** Write down what has been said so far, while it is being said. For reading only: the turn is transcribed again, carefully. */
+/** Write down what has been said so far, while it is being said. The turn is transcribed once more when it ends, for the last words. */
 function hearSoFar() {
   if (hearing || !rec || chunks.length === read) return
   read = chunks.length
@@ -152,7 +152,8 @@ async function endOfTurn() {
   const blob = await stopRecording()
   let text = ''
   try {
-    text = blob.size ? await transcribe(blob, (_phase, p) => S().set({ loading: p })) : ''
+    // The quick model: it wrote the words the student has just been reading, and a pause here is a pause in a conversation.
+    text = blob.size ? await transcribe(blob, (_phase, p) => S().set({ loading: p }), true) : ''
   } catch {
     text = ''
   }
@@ -176,12 +177,12 @@ function ask(text: string) {
     spokenUpTo = text.length - rest.length
     for (const s of done) {
       const line = forSpeech(s)
-      if (line) queue.push(line)
+      if (line) (queue.push(line), void upNext(line))
     }
     if (t.status !== 'streaming' && !finished) {
       finished = true
       const tail = forSpeech(rest)
-      if (tail) queue.push(tail)
+      if (tail) (queue.push(tail), void upNext(tail))
       spokenUpTo = text.length
       unsub?.()
       unsub = null
@@ -251,7 +252,7 @@ export async function startCall(d: { send: (text: string) => void; abort: () => 
   analyser.fftSize = 1024
   ctx.createMediaStreamSource(stream).connect(analyser)
   floor = 0.01
-  void prepareSpeech()
+  void prepareSpeech('live').then(prepareVoice)
   listen()
   timer = setInterval(tick, 50)
 }

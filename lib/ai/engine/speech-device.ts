@@ -3,9 +3,9 @@
 import { probeCapabilities } from './probe'
 import { useEngine, useEnginePrefs } from './store'
 
-/** Where the speech models (Whisper, Kokoro) run. When the assistant itself is on this device's GPU they stay on the CPU:
- *  three models on one GPU stalled the whole browser for 30 s in a voice call (measured, 8 GB card), and both are quick
- *  enough on the CPU. It is also a 92 MB voice instead of 326 MB. */
+/** Where speech recognition (Whisper) runs. Off the GPU when the assistant itself is on it: three models on one 8 GB card
+ *  stalled the whole browser for 30 s in a voice call, and Whisper is quick enough on the CPU (0.6–1.3 s). The VOICE does use
+ *  the GPU when there is one (lib/tts/say.ts): on a CPU it takes as long to make as to play, on a GPU a tenth of that. */
 export async function speechDevice(): Promise<'webgpu' | 'wasm'> {
   const { backend, downloaded } = useEnginePrefs.getState()
   if (backend !== 'server' && (downloaded.length > 0 || useEngine.getState().cached.length > 0)) return 'wasm'

@@ -19,11 +19,24 @@ function load(device: 'webgpu' | 'wasm', progress: (p: number) => void) {
   return loading
 }
 
-self.onmessage = async (e: MessageEvent<{ id: number; text: string; voice: string; device: 'webgpu' | 'wasm' }>) => {
+type Job = { id: number; text: string; voice: string; device: 'webgpu' | 'wasm'; cancel?: number }
+/** Lines up to this one are no longer wanted (the student cut in). */
+let cancelled = 0
+/** One at a time, in the order asked. */
+let queue: Promise<unknown> = Promise.resolve()
+
+self.onmessage = (e: MessageEvent<Job>) => {
+  if (e.data.cancel !== undefined) cancelled = e.data.cancel
+  else queue = queue.then(() => speak(e))
+}
+
+async function speak(e: MessageEvent<Job>) {
   const { id, text, voice, device } = e.data
   const post = (m: Record<string, unknown>, t?: Transferable[]) => self.postMessage({ id, ...m }, { transfer: t ?? [] })
   try {
     const tts = await load(device, (p) => post({ type: 'progress', progress: p }))
+    if (!text) return post({ type: 'done', samples: new Float32Array(0), rate: 24000 }) // just getting ready
+    if (id <= cancelled) return post({ type: 'error', message: 'cancelled' })
     const out = await tts.generate(text, { voice: voice as never })
     const samples = out.audio as Float32Array
     post({ type: 'done', samples, rate: out.sampling_rate }, [samples.buffer])

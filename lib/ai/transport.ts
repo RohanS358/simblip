@@ -14,6 +14,7 @@ import { runAi, warmPrompt, type AiEvent, type AiRequest } from '@/lib/ai/run'
 import { localEngine } from '@/lib/ai/engine/local'
 import { MODELS, type Tier } from '@/lib/ai/engine/catalog'
 import { useEngine, useEnginePrefs } from '@/lib/ai/engine/store'
+import { useCall } from '@/lib/ai/call'
 import { makeAct, planFor, tryDirect } from '@/lib/ai/tutor/act'
 import { activeContext } from '@/lib/tools/context'
 import { setToolGenerator } from '@/lib/tools/registry'
@@ -34,7 +35,9 @@ export function resolveRoute(): Route {
   if (serverOnce) return { where: 'server' }
   const { backend, tier: pref } = useEnginePrefs.getState()
   const { cached, caps, tier: loaded } = useEngine.getState()
-  const tier = pref && cached.includes(pref) ? pref : loaded && cached.includes(loaded) ? loaded : cached[0]
+  const onCall = useCall.getState().phase !== 'off'
+  // A conversation cannot wait for Standard to read on a CPU (about a minute a question).
+  const tier: Tier | undefined = onCall && caps && !caps.webgpu && cached.includes('lite') ? 'lite' : pref && cached.includes(pref) ? pref : loaded && cached.includes(loaded) ? loaded : cached[0]
   if (backend === 'server') return { where: 'server' }
   if (tier) return { where: 'device', tier }
   if (backend === 'device') {
