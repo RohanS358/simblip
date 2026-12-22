@@ -193,6 +193,9 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
   const clear = useAiChat((s) => s.clear)
 
   const [input, setInput] = useState('')
+  // Read inside attachFiles without re-creating it on every keystroke.
+  const inputRef = useRef(input)
+  inputRef.current = input
   const [attachments, setAttachments] = useState<ChatAttachment[]>([])
   const [reading, setReading] = useState(false)
   /** What extraction is doing right now. Only OCR reports this — it is the
@@ -334,10 +337,10 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
     try {
       const read = await Promise.all(
         list.map(async (f) => {
-          const { text, warning } = await extractFileText(f, (phase, progress) =>
-            setReadPhase(`${phase} ${Math.round(progress * 100)}%`)
+          const { text, warning, reading } = await extractFileText(f, (phase, progress) =>
+            setReadPhase(`${phase} ${Math.round(progress * 100)}%`), inputRef.current
           )
-          return { name: f.name, text, warning } satisfies ChatAttachment
+          return { name: f.name, text, warning, ...(reading ? { reading } : {}) } satisfies ChatAttachment
         })
       )
       setAttachments((prev) => [...prev, ...read])
@@ -459,6 +462,8 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
           // user's own words, so the thread stays readable.
           prompt: withAttachments(forced ? forced.prompt : prompt, sent),
           ...(direct ? { tool: direct } : {}),
+          // A photographed question: its diagram is drawn exactly from what the vision model read.
+          ...(sent.find((a) => a.reading) ? { reading: sent.find((a) => a.reading)!.reading } : {}),
           ...(forced && forced.intent !== 'edit' ? { intent: forced.intent } : {}),
           ...(model ? { model } : {}),
           ...(teacher && !forced ? { teacher: true } : {}),

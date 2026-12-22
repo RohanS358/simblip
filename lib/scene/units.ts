@@ -1,5 +1,6 @@
-'use client'
-
+// Length units. Pure constants, deliberately NOT 'use client': server routes (the recipe diagrams behind /api/ai) import
+// them, and a client module's exports reach the server as references, which turned every recipe length into NaN.
+//
 // Length units. The page is measured in CENTIMETRES: 10 px = 1 cm.
 //
 // Everything the user reads or types — object position and size in the

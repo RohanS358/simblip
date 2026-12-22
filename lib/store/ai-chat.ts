@@ -31,6 +31,8 @@ export interface ChatAttachment {
   text: string
   /** Why it is empty, when it is — shown beside the attachment chip. */
   warning?: string
+  /** A photographed question as the vision model read it (lib/ai/question-diagram.ts). */
+  reading?: import('@/lib/ai/question-diagram').Reading
 }
 
 export interface AiTurn {

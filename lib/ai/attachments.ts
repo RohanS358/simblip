@@ -33,6 +33,8 @@ export type ProgressFn = (phase: string, progress: number) => void
 
 export interface ExtractResult {
   text: string
+  /** Set for a photo the vision model read: the structured question, from which a recipe draws the diagram. */
+  reading?: import('@/lib/ai/question-diagram').Reading
   /** Set when there is nothing useful to send — an image with no legible
    *  text, an encrypted PDF, a corrupt file. Shown to the user; never
    *  silently swallowed. */
@@ -232,6 +234,47 @@ async function extractImageSeen(file: File, onProgress?: ProgressFn): Promise<Ex
   return extractImage(file, onProgress)
 }
 
+// ── Photos: the local vision model first, OCR when it is not there ──────────
+
+/** Longest side sent to the vision model. Enough to read a printed question and its figure; keeps the request well under
+ *  the 2 MB body cap of ai-server/. */
+const PHOTO_MAX_PX = 1600
+
+async function photoDataUrl(file: File): Promise<string> {
+  const bmp = await createImageBitmap(file)
+  const k = Math.min(1, PHOTO_MAX_PX / Math.max(bmp.width, bmp.height))
+  const c = document.createElement('canvas')
+  c.width = Math.round(bmp.width * k)
+  c.height = Math.round(bmp.height * k)
+  const ctx = c.getContext('2d')!
+  ctx.fillStyle = '#fff' // a transparent screenshot would otherwise turn black as JPEG
+  ctx.fillRect(0, 0, c.width, c.height)
+  ctx.drawImage(bmp, 0, 0, c.width, c.height)
+  bmp.close()
+  return c.toDataURL('image/jpeg', 0.85)
+}
+
+/** Read a photographed question — text AND figure — with the local vision model. Falls back to OCR (text only) when the
+ *  model is unreachable, so a photo always yields something. */
+async function readPhotoFile(file: File, note: string, onProgress?: ProgressFn): Promise<ExtractResult> {
+  try {
+    onProgress?.('reading the photo', 0)
+    const res = await fetch('/api/ai/vision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image: await photoDataUrl(file), note }),
+    })
+    if (res.ok) {
+      const { readingSchema, readingText } = await import('@/lib/ai/question-diagram')
+      const r = readingSchema.safeParse(await res.json())
+      if (r.success) return { text: clip(readingText(r.data)), reading: r.data }
+    }
+  } catch {
+    // fall through to OCR
+  }
+  return extractImage(file, onProgress)
+}
+
 // ── Plain text ──────────────────────────────────────────────────────────────
 
 async function extractText(file: File): Promise<ExtractResult> {
@@ -257,7 +300,9 @@ export function isSupported(file: File): boolean {
  *  a chat that silently ignores the file they just attached. */
 export async function extractFileText(
   file: File,
-  onProgress?: ProgressFn
+  onProgress?: ProgressFn,
+  /** What the user has typed so far — helps the vision model know which part of a photo is the question. */
+  note = ''
 ): Promise<ExtractResult> {
   try {
     switch (ext(file.name)) {

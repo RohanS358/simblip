@@ -15,6 +15,7 @@ import { SIMSCRIPT_SYSTEM_PROMPT } from '@/lib/ai/simscript-corpus'
 import { classifyIntent, type Intent } from '@/lib/ai/route-intent'
 import { generateEditPlan, EditFailedError } from '@/lib/ai/edit'
 import { explain, EXPLAIN_SYSTEM_PROMPT } from '@/lib/ai/explain'
+import { readingSchema, diagramFor, recipeFor } from '@/lib/ai/question-diagram'
 
 export const aiRequestSchema = z.object({
   prompt: z.string().min(1).max(4000),
@@ -37,6 +38,8 @@ export const aiRequestSchema = z.object({
   rawFormat: z.record(z.string(), z.unknown()).optional(),
   /** A slash command the user typed (/teach, /open …): run exactly this tool, no routing, no model. */
   tool: z.object({ name: z.string().max(60), args: z.record(z.string(), z.unknown()) }).optional(),
+  /** A photographed question, already read by the vision model (lib/ai/vision.ts). Its diagram is drawn by a recipe. */
+  reading: readingSchema.optional(),
   /** Bypass the generation cache. Development only. */
   nocache: z.boolean().optional(),
   pageContext: z
@@ -198,7 +201,10 @@ export function composePrompt(req: AiRequest): string {
 
 export const pickIntent = (req: AiRequest): Intent =>
   !req.intent || req.intent === 'auto'
-    ? classifyIntent(req.prompt, Boolean(req.pageDigest), req.hasSelection ?? false)
+    ? // A photographed question wants both the working and its diagram.
+      req.reading
+      ? 'both'
+      : classifyIntent(req.prompt, Boolean(req.pageDigest), req.hasSelection ?? false)
     : req.intent
 
 /** Run one request. Never throws: every outcome ends in exactly one `done`. */
@@ -211,8 +217,10 @@ export async function runAi(req: AiRequest, deps: RunDeps): Promise<void> {
 
   const runExplain = async (onToken?: (c: string) => void) =>
     explain(userPrompt, { generator: await deps.explain(), onToken, systemPrompt: EXPLAIN_SYSTEM_PROMPT, names: req.pageNames })
+  // An exact recipe diagram beats a model-written one: the photo's reading first, then the request's own words.
+  const recipe = (req.reading ? diagramFor(req.reading) : null) ?? recipeFor(req.prompt)
   const runScript = async (onToken?: (c: string) => void) =>
-    generateSimScript(userPrompt, { systemPrompt: system, shots: req.shots, generator: await deps.script(), onToken })
+    recipe ? { script: recipe, attempts: 1 } : generateSimScript(userPrompt, { systemPrompt: system, shots: req.shots, generator: await deps.script(), onToken })
 
   try {
     if (req.rawSystem) {
@@ -221,7 +229,8 @@ export async function runAi(req: AiRequest, deps: RunDeps): Promise<void> {
     }
     // Tools first: "run it", "how fast is the ball?" have exact answers that
     // need no scene and no derivation.
-    if (deps.act) {
+    // A photographed question goes straight to working + diagram; the tool lane would guess an action from it.
+    if (deps.act && !req.reading) {
       emit({ event: 'intent', data: 'act' })
       const acted = await deps.act(req, userPrompt)
       if (acted) return done(acted)
