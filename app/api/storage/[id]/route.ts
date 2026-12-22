@@ -6,6 +6,7 @@ import { cacheInvalidate, redisConfigured } from '@/lib/server/redis'
 import { QuotaExceededError, assertFits, lockOwner } from '@/lib/server/quota'
 import { PROJECT_QUOTA_BYTES } from '@/lib/storage/quota'
 import { deleteObjects, fileKey, presign, putObject, r2Configured } from '@/lib/server/r2'
+import { dedupeReady, sweepContent } from '@/lib/server/file-content'
 
 // Durable file storage — bytes live in R2 when it is configured (lib/server/r2.ts),
 // otherwise in Postgres (simblip_file_blobs). Either way scoped
@@ -43,9 +44,13 @@ export async function GET(req: Request, { params }: Params) {
     }
   }
   // r2_key is only read once R2 is configured (migration 006 must run first).
+  // Shared bytes (migration 007) are read through content_sha; rows from
+  // before the move still carry their own `data`.
+  const shared = await dedupeReady()
   const rows = await q<{ data: Buffer | null; mime: string; name: string; sha256: string; r2_key?: string | null }>(
-    `select b.data, m.mime, m.name, m.sha256${r2Configured ? ', b.r2_key' : ''}
+    `select ${shared ? 'coalesce(b.data, c.data) as data' : 'b.data'}, m.mime, m.name, m.sha256${r2Configured ? ', b.r2_key' : ''}
        from simblip_file_blobs b join simblip_file_manifest m on m.id = b.id
+       ${shared ? 'left join simblip_file_content c on c.sha256 = b.content_sha' : ''}
       where b.id = $1 and m.owner_id = $2`,
     [id, claims.sub]
   )
@@ -113,10 +118,12 @@ export async function PUT(req: Request, { params }: Params) {
   }
 
   try {
+    const shared = !r2Configured && (await dedupeReady())
+    let replacedSha: string | null = null
     const out = await tx(async (query) => {
       await lockOwner(query, claims.sub)
-      const [existing] = await query<{ owner_id: string; sha256: string; size_bytes: string | null }>(
-        `select m.owner_id, m.sha256, b.size_bytes
+      const [existing] = await query<{ owner_id: string; sha256: string; size_bytes: string | null; content_sha?: string | null }>(
+        `select m.owner_id, m.sha256, b.size_bytes${shared ? ', b.content_sha' : ''}
            from simblip_file_manifest m left join simblip_file_blobs b on b.id = m.id
           where m.id = $1 for update of m`,
         [id]
@@ -151,6 +158,23 @@ export async function PUT(req: Request, { params }: Params) {
            on conflict (id) do update set data = null, r2_key = excluded.r2_key, size_bytes = excluded.size_bytes`,
           [id, key, buf.byteLength]
         )
+      } else if (shared) {
+        // One copy of these bytes for everyone who has them: only the first
+        // uploader's bytes are written; later ones just point at them.
+        const [have] = await query('select 1 from simblip_file_content where sha256 = $1', [sha256])
+        if (!have) {
+          await query(
+            `insert into simblip_file_content (sha256, data, size_bytes) values ($1, $2, $3)
+             on conflict (sha256) do nothing`,
+            [sha256, buf, buf.byteLength]
+          )
+        }
+        await query(
+          `insert into simblip_file_blobs (id, data, content_sha, size_bytes) values ($1, null, $2, $3)
+           on conflict (id) do update set data = null, content_sha = excluded.content_sha, size_bytes = excluded.size_bytes`,
+          [id, sha256, buf.byteLength]
+        )
+        if (existing?.content_sha && existing.content_sha !== sha256) replacedSha = existing.content_sha
       } else {
         await query(
           `insert into simblip_file_blobs (id, data, size_bytes) values ($1, $2, $3)
@@ -161,6 +185,9 @@ export async function PUT(req: Request, { params }: Params) {
       return { ok: true, size: buf.byteLength, deduped: false }
     })
     if ('forbidden' in out) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    // After commit: the bytes this file used to point at may now be unshared.
+    // Now and then, also sweep content left by deleted accounts.
+    if (shared) await sweepContent(Math.random() < 0.05 ? undefined : [replacedSha])
     if (redisConfigured) await cacheInvalidate('file_manifest', claims.sub, claims.inst).catch(() => {})
     return NextResponse.json({ ...out, sha256 })
   } catch (err) {
@@ -176,7 +203,16 @@ export async function DELETE(req: Request, { params }: Params) {
   const claims = bearerClaims(req)
   if (!claims) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { id } = await params
+  const shared = await dedupeReady()
+  const gone = await q<{ content_sha: string | null }>(
+    shared
+      ? `select b.content_sha from simblip_file_blobs b join simblip_file_manifest m on m.id = b.id
+          where m.id = $1 and m.owner_id = $2`
+      : 'select null as content_sha where false',
+    shared ? [id, claims.sub] : []
+  )
   await q('delete from simblip_file_manifest where id = $1 and owner_id = $2', [id, claims.sub])
+  if (shared) await sweepContent(gone.map((g) => g.content_sha))
   if (r2Configured) await deleteObjects([fileKey(claims.sub, id)])
   if (redisConfigured) await cacheInvalidate('file_manifest', claims.sub, claims.inst).catch(() => {})
   return NextResponse.json({ ok: true }) // idempotent — cascades to simblip_file_blobs

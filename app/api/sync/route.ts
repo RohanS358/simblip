@@ -7,6 +7,7 @@ import { cacheInvalidate, redisConfigured } from '@/lib/server/redis'
 import { QuotaExceededError, assertFits, lockOwner } from '@/lib/server/quota'
 import { MAX_ROW_BYTES, PROJECT_QUOTA_BYTES, jsonBytes } from '@/lib/storage/quota'
 import { deleteObjects, r2Configured } from '@/lib/server/r2'
+import { dedupeReady, sweepContent } from '@/lib/server/file-content'
 
 // Notebook sync endpoint — the ONLY write path for an account's small cloud
 // data: the notebook tree (simblip_workspaces), page content (simblip_pages)
@@ -420,6 +421,8 @@ export async function DELETE(req: Request) {
   const types = new Set((new URL(req.url).searchParams.get('types') ?? '').split(','))
   if (![...types].some((t) => ['pages', 'files', 'account'].includes(t))) return badRequest('No types selected')
   const r2Keys: string[] = []
+  const contentShas: string[] = []
+  const shared = types.has('files') && (await dedupeReady())
   try {
     await tx(async (query) => {
       await lockOwner(query, owner)
@@ -433,12 +436,21 @@ export async function DELETE(req: Request) {
           )
           r2Keys.push(...objs.map((o) => o.r2_key))
         }
+        if (shared) {
+          const rows = await query<{ content_sha: string }>(
+            `select b.content_sha from simblip_file_blobs b join simblip_file_manifest m on m.id = b.id
+              where m.owner_id = $1 and b.content_sha is not null`,
+            [owner]
+          )
+          contentShas.push(...rows.map((r) => r.content_sha))
+        }
         await query('delete from simblip_file_manifest where owner_id = $1', [owner]) // cascades to blobs
       }
       if (types.has('account')) await query('delete from simblip_user_kv where owner_id = $1', [owner])
     })
     // Objects go only after the rows are committed away.
     if (r2Keys.length > 0) await deleteObjects(r2Keys)
+    if (contentShas.length > 0) await sweepContent(contentShas)
     if (redisConfigured && types.has('files')) await cacheInvalidate('file_manifest', owner, claims.inst).catch(() => {})
     return NextResponse.json({ ok: true })
   } catch (err) {
