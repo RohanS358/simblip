@@ -37,7 +37,7 @@ import { matchCommands, parseCommand, helpText, type Command } from '@/lib/ai/co
 import { getTool } from '@/lib/tools/registry'
 import { AiEngineStrip, useRoute } from './ai-engine'
 import { ComposerPlus, ContextMeter, LearnMenu, ModeMenu } from './ai-composer-bar'
-import { useEngine } from '@/lib/ai/engine/store'
+import { useEngine, waitLabel } from '@/lib/ai/engine/store'
 import { wantsSlides } from '@/lib/ai/route-intent'
 import { placeAnswerAndScene } from '@/lib/ai/placement'
 import { viewportBounds } from '@/lib/scene/insertables'
@@ -1270,7 +1270,7 @@ function Turn({
  *  hang, a counter (and the model's own reading progress) reads as work. */
 function Thinking({ onServer }: { onServer: () => void }) {
   const [secs, setSecs] = useState(0)
-  const prefill = useEngine((s) => s.prefill)
+  const label = useEngine(waitLabel)
   const onDevice = useEngine((s) => s.state === 'generating')
   const cpu = useEngine((s) => s.accel === 'cpu')
   useEffect(() => {
@@ -1279,7 +1279,7 @@ function Thinking({ onServer }: { onServer: () => void }) {
   }, [])
   return (
     <span className="tabular-nums">
-      {prefill !== null && prefill > 0 ? `Reading your request… ${Math.round(prefill * 100)}%` : 'Thinking…'}
+      {label}
       {secs >= 4 && <span className="ml-1.5 text-muted-foreground/70">{secs}s</span>}
       {onDevice && cpu && secs >= 20 && (
         <button type="button" onClick={onServer} className="ml-2 underline-offset-2 hover:underline" title="Send just this request to the server instead of running it on this device">

@@ -50,7 +50,7 @@ self.onmessage = async (e: MessageEvent<{ id: number; image: Blob }>) => {
   const post = (m: Record<string, unknown>) => self.postMessage({ id, ...m })
   try {
     const loaded = await load((p) => {
-      if (p.status === 'progress_total') post({ type: 'progress', phase: 'downloading vision model', progress: p.progress / 100 })
+      if (p.status === 'progress_total') post({ type: 'progress', phase: 'getting the vision model ready', progress: p.progress / 100 })
     })
     post({ type: 'progress', phase: 'looking at the image', progress: 0 })
     const img = await RawImage.fromBlob(image)

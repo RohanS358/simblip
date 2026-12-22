@@ -16,7 +16,9 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE && k !== STATIC).map((k) => caches.delete(k))))
+      // Only this worker's own old versions. Cache Storage is shared: the voice, microphone and photo models live there too
+      // (transformers-cache, kokoro-voices), and clearing them made students download hundreds of MB again.
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('simblip-') && k !== CACHE && k !== STATIC).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   )
 })

@@ -26,10 +26,7 @@ type Device = 'webgpu' | 'wasm'
 let device: Promise<Device> | null = null
 
 const pickDevice = (): Promise<Device> =>
-  (device ??= import('./engine/probe')
-    .then(({ probeCapabilities }) => probeCapabilities())
-    .then((c): Device => (c.webgpu ? 'webgpu' : 'wasm'))
-    .catch((): Device => 'wasm'))
+  (device ??= import('./engine/speech-device').then(({ speechDevice }) => speechDevice()).catch((): Device => 'wasm'))
 
 /** Recorded audio → 16 kHz mono samples. The browser's decoder resamples for us. */
 async function toSamples(blob: Blob): Promise<Float32Array> {

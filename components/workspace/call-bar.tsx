@@ -5,6 +5,7 @@
 import { Loader2, Phone, PhoneOff } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { useEngine, waitLabel } from '@/lib/ai/engine/store'
 import { endCall, startCall, useCall, type CallPhase } from '@/lib/ai/call'
 
 const LABEL: Record<CallPhase, string> = {
@@ -41,6 +42,7 @@ export function CallButton({ send, abort }: { send: (text: string) => void; abor
 
 export function CallBar() {
   const { phase, caption, loading } = useCall()
+  const waitingFor = useEngine(waitLabel)
   if (phase === 'off') return null
   const live = phase === 'listening' || phase === 'hearing'
   return (
@@ -52,8 +54,8 @@ export function CallBar() {
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5 text-ui-xs font-medium">
           {(phase === 'transcribing' || phase === 'thinking') && <Loader2 className="h-3 w-3 animate-spin" />}
-          {LABEL[phase]}
-          {loading > 0 && loading < 1 && <span className="text-muted-foreground">· downloading voice models {Math.round(loading * 100)}%</span>}
+          {phase === 'thinking' ? waitingFor : LABEL[phase]}
+          {loading > 0 && loading < 1 && <span className="text-muted-foreground">· getting the voice ready {Math.round(loading * 100)}%</span>}
         </div>
         {caption && <p className="mt-0.5 line-clamp-3 text-ui-xs text-muted-foreground">{caption}</p>}
       </div>

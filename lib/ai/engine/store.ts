@@ -50,6 +50,10 @@ export const useEngine = create<EngineStore>((set) => ({
   patch: (p) => set(p),
 }))
 
+/** What an unanswered question is waiting for, in words: a long silence with no reason reads as broken. */
+export const waitLabel = (s: Pick<EngineStore, 'state' | 'prefill'>): string =>
+  s.state === 'loading' ? 'Loading the model…' : s.prefill ? `Reading your request… ${Math.round(s.prefill * 100)}%` : 'Thinking…'
+
 /** Where requests go. `auto` = on this device when a model is downloaded,
  *  otherwise the server. Persisted: it is a choice about privacy. */
 export type Backend = 'auto' | 'device' | 'server'

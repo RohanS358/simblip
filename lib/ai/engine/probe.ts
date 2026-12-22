@@ -45,8 +45,8 @@ export function decide(c: Omit<Capabilities, 'recommended' | 'reason' | 'gpuNote
   if (c.memGB !== null && c.memGB < 2) return { recommended: null, reason: `Only ~${c.memGB} GB of memory — too little for an on-device model.` }
   // Standard wants ~1.6 GB for the model alone, so insist on headroom for the app.
   const roomy = c.memGB === null || c.memGB >= 8
-  const fast = c.webgpu || (c.isolated && c.cores >= 6)
-  if (roomy && fast) return { recommended: 'standard', reason: c.webgpu ? 'GPU acceleration available.' : 'Fast multi-core CPU.' }
+  // GPU only. Without one Standard reads ~15 tokens a second even on 8 threads: about a minute of silence per question.
+  if (roomy && c.webgpu) return { recommended: 'standard', reason: 'GPU acceleration available.' }
   return { recommended: 'lite', reason: c.webgpu ? 'Lite keeps memory free for your notebook.' : 'No GPU here — Lite stays responsive on the CPU.' }
 }
 

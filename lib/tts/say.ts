@@ -15,10 +15,7 @@ let playing: AudioBufferSourceNode | null = null
 let release: (() => void) | null = null
 
 const pickDevice = (): Promise<'webgpu' | 'wasm'> =>
-  (device ??= import('@/lib/ai/engine/probe')
-    .then(({ probeCapabilities }) => probeCapabilities())
-    .then((c): 'webgpu' | 'wasm' => (c.webgpu ? 'webgpu' : 'wasm'))
-    .catch((): 'webgpu' | 'wasm' => 'wasm'))
+  (device ??= import('@/lib/ai/engine/speech-device').then(({ speechDevice }) => speechDevice()).catch((): 'webgpu' | 'wasm' => 'wasm'))
 
 /** Must be called from a click (autoplay rules): the call's start button does it. */
 export function unlockAudio(): AudioContext {

@@ -25,7 +25,7 @@ self.onmessage = async (e: MessageEvent<{ id: number; audio: Float32Array; devic
   const post = (m: Record<string, unknown>) => self.postMessage({ id, ...m })
   try {
     const asr = await load(device, (p) => {
-      if (p.status === 'progress_total') post({ type: 'progress', phase: 'downloading speech model', progress: p.progress / 100 })
+      if (p.status === 'progress_total') post({ type: 'progress', phase: 'getting the speech model ready', progress: p.progress / 100 })
     })
     post({ type: 'progress', phase: 'listening back', progress: 0 })
     const out = (await asr(audio, { chunk_length_s: 30 })) as { text?: string } | { text?: string }[]

@@ -33,6 +33,8 @@ export async function downloadModel(tier: Tier) {
   downloading?.abort()
   const ctl = (downloading = new AbortController())
   useEnginePrefs.getState().setTier(tier)
+  // Ask the browser not to clear the models when the disk runs low; here because it follows a click (Firefox prompts).
+  void navigator.storage?.persist?.().catch(() => {})
   try {
     await localEngine.ensure(tier, ctl.signal, true)
     toast.success(`${MODELS[tier].label} model ready — the assistant now runs on this device.`)
