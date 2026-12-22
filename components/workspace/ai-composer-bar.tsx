@@ -5,6 +5,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { Check, ChevronDown, FileText, GraduationCap, Lightbulb, MessageSquareText, Paperclip, Plus, Sparkle, Zap } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -122,14 +123,15 @@ export function ContextMeter({ pageId, pageKind, useContext, onUseContext, teach
     return () => { live = false }
   }, [open, useContext, pageKind, pageId, tick])
   const job = useSummaryJob((s) => s.job)
-  const turns = useAiChat((s) => s.turns)
+  // While an answer streams the thread changes many times a second; what the NEXT message carries does not.
+  const turns = useAiChat(useShallow((s) => s.turns.filter((t) => t.status === 'ok')))
   const selection = useDocStore((s) => s.selection)
 
   const report = useMemo(() => {
     void tick
     void selection
     const ctx = useContext ? buildPanelContext(pageId, pageKind, draft, items) : null
-    const history = turns.filter((t) => t.status === 'ok')
+    const history = turns
     const rows: { label: string; detail: string; chars: number }[] = []
     if (ctx) {
       const st = ctx.stats

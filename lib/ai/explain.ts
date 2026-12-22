@@ -48,6 +48,27 @@ RULES
 - Do not invent values that were not given. If something essential is missing, say so and solve symbolically.
 - No preamble, no "Sure!", no closing pleasantries. Start with the answer content.`
 
+/** The same instructions without the reasons behind them, for the on-device model: it reads ~30 tokens a second on a laptop
+ *  CPU, and explaining WHY a rule exists cost ten seconds of silence. Every instruction stays — a third-length version was
+ *  tried and the working came out thinner (a derivation that states its result, a numerical in one paragraph). */
+export const EXPLAIN_SYSTEM_COMPACT = `You are an engineering tutor inside SIMBLIP, a Nepali university engineering notebook. You answer coursework questions: derivations, numericals, and short notes.
+
+FORMAT
+- Plain Markdown. Headings with #/##, bullets with "- ", numbered steps with "1. ".
+- Maths in single dollars: $E = mc^2$. Never use $$ ... $$. A display equation goes on its own line.
+- Use real symbols: Ω μ ε λ ω π ∮ ∇ ⇒ °.
+
+HOW TO ANSWER
+- DERIVATION: state what is given and what is to be found, then derive step by step. Every step must follow from the one above it. End with "**Result:** <expression>".
+- NUMERICAL: list the given values with units, convert them to SI (5 cm -> 0.05 m), write the formula symbolically, substitute numbers, then compute, on ONE line: "<formula> = <numbers substituted> = <result>". Carry units through. End with "**Answer:** <value with unit>".
+- SHORT NOTE: a tight definition first, then the physical meaning, then where it matters in practice.
+
+RULES
+- Show every step, with units, and state assumptions.
+- SIMBLIP builds and runs any simulation itself: never write program code. Give the equation of motion, what each term means, and what the graph will show.
+- Do not invent values that were not given. If something is missing, say so and solve symbolically.
+- No preamble and no closing pleasantries. Start with the answer content.`
+
 /** A section of a generated answer, ready to become one notebook object. */
 export interface AnswerBlock {
   kind: 'text' | 'formula'
@@ -289,13 +310,15 @@ export async function explain(
     systemPrompt?: string
     /** id → name of what is on the page, so ids the model quotes become words. */
     names?: Record<string, string>
+    /** What comes before the question, as chat turns: the page, then the conversation (lib/ai/run.ts conversation()). */
+    prior?: { role: 'user' | 'assistant'; content: string }[]
   }
 ): Promise<ExplainResult> {
   const raw = await opts.generator.generate(
     opts.systemPrompt ?? EXPLAIN_SYSTEM_PROMPT,
     question,
     opts.onToken,
-    undefined,
+    opts.prior,
     // A derivation is far longer than a scene, and the SimScript-sized
     // default silently cut answers mid-word — see EXPLAIN_TOKENS.
     EXPLAIN_TOKENS

@@ -26,12 +26,12 @@
 // it pulls react-markdown + shiki (multi-MB) to render what is almost always
 // SimScript, which this app already tokenizes for free — see ScriptBlock.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { renderMath } from '@/lib/text/katex-lazy'
 import { useKatexReady } from '@/lib/text/use-katex-ready'
 import { answerColumnSize, blocksToSimScript } from '@/lib/ai/explain'
 import { createDeck } from '@/lib/ai/make-deck'
-import { streamAi, useServerOnce } from '@/lib/ai/transport'
+import { streamAi, useServerOnce, warmAi } from '@/lib/ai/transport'
 import { toolLabel, repeatsSteps } from '@/lib/tools/present'
 import { matchCommands, parseCommand, helpText, type Command } from '@/lib/ai/commands'
 import { getTool } from '@/lib/tools/registry'
@@ -162,6 +162,27 @@ function relativeDay(ts: number): string {
   return `${Math.floor(days / 30)}mo`
 }
 
+/** What goes with every message besides the page itself. Shared by sending and by reading ahead: the two must build the same
+ *  prompt, or what was read ahead is thrown away. */
+function threadContext(pageId: string | null, turnId?: string) {
+  return {
+    // What was said before, so "add a graph to that" resolves. Read at send time rather than from the render closure: a
+    // stale closure would silently drop the most recent exchange — the one a follow-up almost always refers to. Only
+    // settled turns are useful context, so the in-flight one (and any failure) is filtered out.
+    history: useAiChat
+      .getState()
+      .turns.filter((t) => t.id !== turnId && t.status === 'ok')
+      // Only the tail: the server reads the last 3 turns and REJECTS more than 20, which broke every message
+      // once a thread passed 20 answers.
+      .slice(-6)
+      .map((t) => ({ prompt: t.prompt, answer: t.answer, script: t.script })),
+    pageContext: buildPageContext(pageId),
+  }
+}
+
+/** Streamed text reaches the screen at most this often. Every token used to re-render the whole thread. */
+const STREAM_PAINT_MS = 80
+
 export function AiPanel({ pageId }: { pageId: string | null }) {
   const turns = useAiChat((s) => s.turns)
   const auto = useAiChat((s) => s.auto)
@@ -261,6 +282,22 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
   // Stop generating if the panel unmounts mid-request — otherwise the stream
   // keeps running and writes into a store nobody is showing.
   useEffect(() => () => abortRef.current?.abort(), [])
+
+  // Get ready while the student types: load the on-device model and read the page, the thread and the draft, so the answer
+  // starts when they press Send instead of after half a minute of reading (lib/ai/transport.ts warmAi). Only once the pointer
+  // or the cursor is in the panel, so one left open from last time costs no memory. A document or PDF is picked over per question, so it is not read
+  // ahead; nor are attachments and lessons, which take other paths.
+  const [engaged, setEngaged] = useState(false)
+  const onDevice = route.where === 'device'
+  useEffect(() => {
+    if (!engaged || !onDevice || busy || teacher || attachments.length > 0 || input.trimStart().startsWith('/')) return
+    const id = setTimeout(() => {
+      const prompt = input.trim()
+      const page = useContext && !READ_KINDS.has(pageKind) ? buildPanelContext(pageId, pageKind, prompt) : null
+      void warmAi({ prompt, ...(page ?? {}), ...threadContext(pageId) })
+    }, input.trim() ? 500 : 0)
+    return () => clearTimeout(id)
+  }, [engaged, onDevice, busy, teacher, attachments, input, pageId, pageKind, useContext])
 
   /** Run a script onto the canvas, its (0,0) landing at `origin`'s top-left
    *  rather than guessing — callers that want the result CENTERED on the
@@ -458,6 +495,8 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
         // the server — only that events arrive in the same shape.
         let lane: string = 'simulate'
         let live = ''
+        let paint: ReturnType<typeof setTimeout> | undefined
+        const show = () => { paint = undefined; patchTurn(turnId, lane === 'simulate' ? { script: live } : { answer: live }) }
         const steps: NonNullable<AiTurn['toolSteps']> = []
         const request = {
           // The model sees the file contents folded in; the turn keeps the
@@ -470,24 +509,13 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
           ...(model ? { model } : {}),
           ...(teacher && !forced ? { teacher: true } : {}),
           ...ctx,
-          // What was said before, so "add a graph to that" resolves. Read at
-          // send time rather than from the render closure: the turn we just
-          // added is already in the store, and a stale closure would silently
-          // drop the most recent exchange — the one a follow-up almost always
-          // refers to. Only settled turns are useful context, so the
-          // in-flight one (and any failure) is filtered out.
-          history: useAiChat
-            .getState()
-            .turns.filter((t) => t.id !== turnId && t.status === 'ok')
-            // Only the tail: the server reads the last 3 turns and REJECTS more than 20, which broke every message
-            // once a thread passed 20 answers.
-            .slice(-6)
-            .map((t) => ({ prompt: t.prompt, answer: t.answer, script: t.script })),
-          pageContext: buildPageContext(pageId),
+          ...threadContext(pageId, turnId),
           // Take the answer as soon as it is written; its simulation follows as a `scene` event.
           sceneAfter: true,
         }
         await streamAi(request, controller.signal, (ev) => {
+          // Anything but more text supersedes a preview still waiting to be drawn.
+          if (ev.event !== 'token') { clearTimeout(paint); paint = undefined }
           if (ev.event === 'intent') {
             // Which lane the router picked, sent before the first token so
             // prose streams into the answer pane and script into the code
@@ -498,7 +526,7 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
           } else if (ev.event === 'token') {
             live += ev.data
             // Live text is a PREVIEW — unverified, never executed.
-            patchTurn(turnId, lane === 'simulate' ? { script: live } : { answer: live })
+            paint ??= setTimeout(show, STREAM_PAINT_MS)
           } else if (ev.event === 'tool') {
             steps.push(ev.data)
             patchTurn(turnId, { toolSteps: [...steps] })
@@ -581,6 +609,7 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
   return (
     <div
       className="flex h-full min-h-0 min-w-0 flex-col"
+      onPointerEnter={() => setEngaged(true)}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault()
@@ -826,6 +855,7 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
         >
           <PromptInputTextarea
             placeholder={placeholder}
+            onFocus={() => setEngaged(true)}
             onKeyDown={(e) => {
               if (slash.length > 0) {
                 if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setSlashAt((i) => (i + (e.key === 'ArrowDown' ? 1 : slash.length - 1)) % slash.length); return }
@@ -969,7 +999,7 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
  *  those were removed from this panel once already for bundle weight, and the
  *  answer format is a known, narrow subset — the same one the notebook's own
  *  text objects accept (BLOCK_PREFIX_RE in lib/text/marks.ts). */
-function AnswerBlock({ source, streaming }: { source: string; streaming?: boolean }) {
+const AnswerBlock = memo(function AnswerBlock({ source, streaming }: { source: string; streaming?: boolean }) {
   // KaTeX arrives asynchronously (lib/text/katex-lazy.ts); this tick is what
   // re-runs the memo below once it has, swapping literal `$…$` for typeset
   // maths. Streaming answers usually re-render often enough on their own,
@@ -1024,7 +1054,7 @@ function AnswerBlock({ source, streaming }: { source: string; streaming?: boolea
       dangerouslySetInnerHTML={{ __html: html }}
     />
   )
-}
+})
 
 function Turn({
   turn, onAdd, onRetry, onServer, onMakeSlides, onApplyEdit, onDiscardEdit, onUndo, docPage,

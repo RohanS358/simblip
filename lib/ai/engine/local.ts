@@ -39,17 +39,21 @@ export interface ChatRequest {
   /** DISPLAY ONLY — fires as text arrives; never the authoritative output. */
   onToken?: (chunk: string) => void
   signal?: AbortSignal
+  /** Reading ahead (see warm()): not shown as activity, and gives way to a real request. */
+  background?: boolean
 }
 
 export interface ChatReply {
   content: string
   toolCalls: { id: string; name: string; arguments: string }[]
   tokensPerSec: number | null
+  /** Prompt tokens the model had to READ for this reply, and how many it already had. Reading is most of the wait on a laptop. */
+  usage?: { read: number; reused: number; readMs: number } | null
 }
 
 interface Chunk {
   choices: { delta: { content?: string | null; tool_calls?: { index: number; id?: string; function?: { name?: string; arguments?: string } }[] }; finish_reason: string | null }[]
-  timings?: { predicted_per_second?: number }
+  timings?: { predicted_per_second?: number; prompt_n?: number; cache_n?: number; prompt_ms?: number }
   prompt_progress?: { total: number; processed: number }
 }
 
@@ -85,6 +89,8 @@ export class LocalEngine {
   private opening: Promise<void> | null = null
   private chain: Promise<unknown> = Promise.resolve()
   private idle: ReturnType<typeof setTimeout> | undefined
+  private warming: AbortController | null = null
+  private warmed = ''
 
   constructor(private factory: () => Promise<WllamaLike> = realFactory, private idleMs = IDLE_MS) {}
 
@@ -162,7 +168,9 @@ export class LocalEngine {
         ...(caps.isolated ? { n_threads: Math.max(2, Math.min(8, caps.cores - 1)) } : {}),
         // No REAL GPU → say so: otherwise llama.cpp offloads to whatever adapter
         // exists, including a software one that is slower than the CPU build.
-        ...(caps.webgpu ? {} : { n_gpu_layers: 0 }),
+        // And read the prompt in small batches: a read can only be interrupted between batches, and at ~40 tok/s the
+        // default 512 holds the next question up for 13 s. 64 costs ~7% of reading speed (measured).
+        ...(caps.webgpu ? { n_batch: 256, n_ubatch: 256 } : { n_gpu_layers: 0, n_batch: 64, n_ubatch: 64 }),
       }
       // Dev knobs (window.__aiOpts) so speed can be MEASURED per configuration.
       const dev = (globalThis as { __aiOpts?: { quantKV?: boolean; nCtx?: number; nGpuLayers?: number; nThreads?: number; nBatch?: number; nUbatch?: number } }).__aiOpts ?? {}
@@ -214,6 +222,7 @@ export class LocalEngine {
     clearTimeout(this.idle)
     const w = this.w
     this.loaded = null
+    this.warmed = ''
     if (w) await w.exit().catch(() => {})
     this.w = null // wllama instances are single-use after exit()
     const st = useEngine.getState()
@@ -235,14 +244,39 @@ export class LocalEngine {
     return this.loaded !== null
   }
 
+  /**
+   * Read a prompt before it is asked, so the answer starts at once. The engine keeps what it has read and a real request
+   * that begins the same way continues from there. A real request interrupts it, losing nothing already read.
+   * False when it was interrupted or could not run; a warm-up never fails out loud.
+   */
+  async warm(messages: ChatMessage[], tier: Tier): Promise<boolean> {
+    const key = tier + JSON.stringify(messages)
+    if (key === this.warmed) return true
+    this.warming?.abort()
+    const ctl = (this.warming = new AbortController())
+    try {
+      await this.chat({ messages, maxTokens: 1, background: true, signal: ctl.signal }, tier)
+      this.warmed = key
+      return true
+    } catch {
+      return false
+    } finally {
+      if (this.warming === ctl) this.warming = null
+    }
+  }
+
   /** One chat completion. Requests are serialised: one model, one request. */
   chat(req: ChatRequest, tier?: Tier): Promise<ChatReply> {
+    if (!req.background) this.warming?.abort()
     const run = async () => {
       const t = tier ?? this.loaded ?? useEngine.getState().tier
       if (!t) throw new GeneratorUnavailableError('The on-device model is not downloaded yet.')
-      await this.ensure(t, req.signal)
+      // An interrupted warm-up must not cancel the model LOAD: the real request needs it.
+      await this.ensure(t, req.background ? undefined : req.signal)
+      if (req.background && req.signal?.aborted) throw new Error('superseded')
       const w = await this.instance()
-      useEngine.getState().patch({ state: 'generating' })
+      const patch: ReturnType<typeof useEngine.getState>['patch'] = req.background ? () => {} : (p) => useEngine.getState().patch(p)
+      patch({ state: 'generating' })
       try {
         const stream = await w.createChatCompletion({
           messages: req.messages,
@@ -264,13 +298,14 @@ export class LocalEngine {
         let content = ''
         let shown = ''
         let tps: number | null = null
+        let usage: ChatReply['usage'] = null
         const calls = new Map<number, { id: string; name: string; arguments: string }>()
-        useEngine.getState().patch({ prefill: 0 })
+        patch({ prefill: 0 })
         for await (const chunk of stream) {
-          if (chunk.prompt_progress?.total) useEngine.getState().patch({ prefill: chunk.prompt_progress.processed / chunk.prompt_progress.total })
+          if (chunk.prompt_progress?.total) patch({ prefill: chunk.prompt_progress.processed / chunk.prompt_progress.total })
           const delta = chunk.choices[0]?.delta
           if (delta?.content || delta?.tool_calls) {
-            if (useEngine.getState().prefill !== null) useEngine.getState().patch({ prefill: null })
+            if (useEngine.getState().prefill !== null) patch({ prefill: null })
           }
           if (delta?.content) {
             content += delta.content
@@ -289,9 +324,10 @@ export class LocalEngine {
             calls.set(tc.index, cur)
           }
           if (chunk.timings?.predicted_per_second) tps = chunk.timings.predicted_per_second
+          if (chunk.timings?.prompt_n !== undefined) usage = { read: chunk.timings.prompt_n, reused: chunk.timings.cache_n ?? 0, readMs: Math.round(chunk.timings.prompt_ms ?? 0) }
         }
-        useEngine.getState().patch({ tps })
-        return { content: stripThink(content).trim(), toolCalls: [...calls.values()].filter((c) => c.name), tokensPerSec: tps }
+        patch({ tps })
+        return { content: stripThink(content).trim(), toolCalls: [...calls.values()].filter((c) => c.name), tokensPerSec: tps, usage }
       } catch (e) {
         if (req.signal?.aborted) throw e
         const msg = e instanceof Error ? e.message : String(e)
@@ -302,7 +338,7 @@ export class LocalEngine {
         throw new GeneratorUnavailableError(`On-device generation failed: ${msg}`)
       } finally {
         this.touch()
-        useEngine.getState().patch({ prefill: null, ...(useEngine.getState().state === 'generating' ? { state: 'ready' as const } : {}) })
+        patch({ prefill: null, ...(useEngine.getState().state === 'generating' ? { state: 'ready' as const } : {}) })
       }
     }
     // Serialise, and keep the chain alive after a failure.

@@ -283,6 +283,35 @@ CHANNELS for graph.plot: mechanics .x .y .vx .vy .speed .swing .angle .omega .ke
 - .swing = angle about the pivot (USE THIS for a pendulum). .angle = the body's own spin — flat 0 for a bob on a rod, so plotting it draws a dead line.
 table: headers "SN;x;y;z=x+y" (name=expr makes a live formula column), data rows "1;2;\\n2;5;" or [[1,2],[2,5]].`
 
+/** Bodies that move, as opposed to a circuit drawn and solved in place. */
+const MOVING_RE = /\b(?:pendul\w*|springs?|spring-\w+|damp\w*|mass\w*|blocks?|balls?|box|ramps?|inclin\w*|slopes?|friction\w*|projectile\w*|throw\w*|launch\w*|collision\w*|collid\w*|hits?|pulley\w*|ropes?|rods?|wheel\w*|beams?|swing\w*|bounc\w*|roll\w*|slid\w*|fall\w*|drop\w*|orbit\w*|charges? (?:in|moving|between)|oscillat\w*|motors?|gravity)\b/i
+
+/** The parts of the card only some requests need, by their heading, and what asks for each. */
+const MANUALS: [heading: string, wanted: RegExp][] = [
+  ['BLOCK DIAGRAMS', /\b(?:block diagram|flow ?chart|diagram|sequence|handshake|protocol|uml|dfd|class|classif|architecture|stages?|pipeline|modulat|encod|transmi|signal chain|steps? (?:of|in))/i],
+  ['STEP LAB', /\b(?:step|algorithm|schedul|page replacement|cache|cpu|8085|tcp|routing|automat|sort|search|tree|graph (?:traversal|search|algorithm)|queue|numerical|newton|bisection|euler|runge|interpolat|regression|transfer function|control (?:loop|system)|feedback|pid|k-?map|karnaugh|hamming|number system|binary|parity|line coding|fourier|matrix)/i],
+  ['DSA LAB', /\b(?:algorithm|c\+\+|code|program|array|linked list|stack|queue|heap|hash|tree|sort|search|recurs|travers|dfs|bfs|data structure)/i],
+  // Only reached by a request already known to be physical, so there is nothing to warn it off.
+  ['WHEN THE TOPIC IS NOT SIMULATABLE', /\b(?:thermo\w*|heat|temperature|molecul\w*|chemi\w*|gas|atoms?|diffusion|biolog\w*|econom\w*)\b/i],
+  ['VARIABLES', /\b(?:variables?|gravity|moon|mars|planet|drag|air|slow|time ?scale|parameter|vary|varying|different|compare|versus|vs)\b/i],
+  ['MAKING A SCENE ACTUALLY MOVE', MOVING_RE],
+  ['CASH FLOW', /\b(?:cash ?flow|npv|irr|marr|worth|payback|interest|invest|deprecia|salvage|annuit|loan|cost|economic)/i],
+]
+/** Plainly a circuit, a mechanism, optics or a field: something built from components. */
+const PHYSICAL_RE = /\b(?:circuit|resist\w*|capacit\w*|induct(?:or|ance)\w*|batter\w+|bulb|led|diode|transistor|bjt|mosfet|op-?amp|amplifier|rectifier|voltage|current|ohm\w*|rl?c|lc|low-pass|high-pass|band-pass|pendulum|spring\w*|damp\w+|mass|block|ball|ramp|inclined?|slope|friction|projectile|collision|pulley|rope|free fall|gravity|lens|mirror|refract\w*|diffract\w*|interference|charge|magnetic|electric field|quantum|(?:and|or|nand|nor|xor) gate|flip-?flop|adder|counter)s?\b/i
+
+/**
+ * The language card, without the parts this request has no use for. Reading the card is the wait on a student's laptop,
+ * and a voltage divider does not need the C++ lab, cash flows, 70 step engines and flowcharts explained first.
+ * Conservative: only a plainly physical request is trimmed, a manual stays if any of its words appear, and anything
+ * unrecognised gets the whole card, so nothing the engine can do becomes unreachable.
+ */
+export function sceneCard(request: string): string {
+  if (!PHYSICAL_RE.test(request)) return SIMSCRIPT_SYSTEM_PROMPT
+  const drop = MANUALS.filter(([, wanted]) => !wanted.test(request)).map(([heading]) => heading)
+  return SIMSCRIPT_SYSTEM_PROMPT.split('\n\n').filter((part) => !drop.some((h) => part.startsWith(h))).join('\n\n')
+}
+
 // ── Scenario samples (hand-written, high-value) ──────────────────────────────
 
 interface Sample {

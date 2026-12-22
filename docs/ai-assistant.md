@@ -61,6 +61,19 @@ format**, so the same file runs here, in Ollama, and in a future native shell.
 Memory (Standard ≈ 1.7 GB, Lite ≈ 0.95 GB incl. an 8-bit KV cache at 6,144 tokens) is **planning
 arithmetic** — measure with `npm run e2e:ai`.
 
+### Why it is fast (keep it that way)
+
+Nearly all of the wait is the model READING the prompt (34.0 s of a 35.8 s first answer on a 4-thread CPU), so:
+
+* **Only ever add to the end.** `conversation()` in `run.ts` sends page → turns → question, so a follow-up reads only its own words.
+* **Read before Send.** `warmAi()` loads the model and reads the page, thread and draft while the student types. `warmPrompt()` must
+  build exactly what `runAi()` sends; a real question interrupts it, which is why `n_batch` is small.
+* **Send only what is needed.** `sceneCard()` drops the manuals a physical request has no use for; `EXPLAIN_SYSTEM_COMPACT` is the
+  device's shorter tutor prompt.
+
+`lib/ai/speed.test.mjs` pins these. Measure with `node scripts/ai-speed.mjs [--gpu] [--only scene]`. Still slow: a scene on a CPU-only
+laptop (~2,700 prompt tokens) — a fine-tuned model that needs no card is the fix.
+
 ## MCP — `scripts/mcp/simblip-mcp.mjs`
 
 ```

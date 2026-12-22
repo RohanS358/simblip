@@ -194,7 +194,7 @@ export function makeOllamaGenerator(model: string): SimScriptGenerator {
           // otherwise a longer answer silently pushes the prompt out.
           options: {
             temperature: 0.2,
-            num_ctx: ctxFor(estimateTokens(system + user) + (maxTokens ?? SCRIPT_TOKENS) + 512),
+            num_ctx: ctxFor(estimateTokens(system + (shots ?? []).map((s) => s.content).join('') + user) + (maxTokens ?? SCRIPT_TOKENS) + 512),
             num_predict: maxTokens ?? SCRIPT_TOKENS,
           },
         }),

@@ -19,7 +19,7 @@ import { buildDigest } from '@/lib/ai/page-context'
 import { applyPlan } from '@/lib/ai/apply-ops'
 import { editOpSchema, verifyPlan, describePlan } from '@/lib/ai/edit-ops'
 import { placeAnswerAndScene } from '@/lib/ai/placement'
-import { SIMSCRIPT_SYSTEM_PROMPT } from '@/lib/ai/simscript-corpus'
+import { sceneCard } from '@/lib/ai/simscript-corpus'
 import { defineTool, fail, ok, type ToolContext } from './types'
 import { registerTool, toolGenerator } from './registry'
 
@@ -107,7 +107,7 @@ export const sceneBuild = registerTool(
       const gen = await toolGenerator()?.()
       if (!gen) return fail('No AI model is available. Download the on-device model, or use scene.script.')
       try {
-        const res = await generateSimScript(request, { generator: gen, systemPrompt: SIMSCRIPT_SYSTEM_PROMPT })
+        const res = await generateSimScript(request, { generator: gen, systemPrompt: sceneCard(request) })
         const { added, warning } = place(ctx.pageId, res.script)
         return ok(
           `Built it: ${added} object${added === 1 ? '' : 's'}${res.attempts > 1 ? ` (${res.attempts} passes)` : ''}.${warning ? ` Warning: ${warning}` : ''}`,

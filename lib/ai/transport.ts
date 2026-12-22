@@ -10,11 +10,11 @@
 //   device = only the device (never sends anything out)
 //   server = only the server (Ollama or hosted)
 
-import { runAi, type AiEvent, type AiRequest } from '@/lib/ai/run'
+import { runAi, warmPrompt, type AiEvent, type AiRequest } from '@/lib/ai/run'
 import { localEngine } from '@/lib/ai/engine/local'
 import { MODELS, type Tier } from '@/lib/ai/engine/catalog'
 import { useEngine, useEnginePrefs } from '@/lib/ai/engine/store'
-import { makeAct, tryDirect } from '@/lib/ai/tutor/act'
+import { makeAct, planFor, tryDirect } from '@/lib/ai/tutor/act'
 import { activeContext } from '@/lib/tools/context'
 import { setToolGenerator } from '@/lib/tools/registry'
 import '@/lib/tools'
@@ -95,6 +95,17 @@ async function readSse(res: Response, onEvent: (e: AiEvent) => void): Promise<vo
   }
 }
 
+const DEVICE_SHOTS = 2
+
+/** Get ready for a request that is still being typed: load the model and read what is already known of the prompt. Does
+ *  nothing unless the request would run on this device, or when a tool will answer it without the model. */
+export async function warmAi(req: AiRequest): Promise<void> {
+  const route = resolveRoute()
+  if (route.where !== 'device' || (req.prompt && planFor(req))) return
+  const messages = warmPrompt({ ...req, shots: req.shots ?? DEVICE_SHOTS })
+  if (messages) await localEngine.warm(messages, route.tier)
+}
+
 /** Run one request wherever it belongs, reporting events as they happen. Always
  *  ends with exactly one `done` unless the request is aborted (which throws). */
 export async function streamAi(req: AiRequest, signal: AbortSignal, onEvent: (e: AiEvent) => void): Promise<void> {
@@ -125,7 +136,7 @@ export async function streamAi(req: AiRequest, signal: AbortSignal, onEvent: (e:
   // them entirely (docs/ai-plans), and the panel offers "use the server" for a
   // single slow request.
   const devShots = (globalThis as { __aiOpts?: { shots?: number } }).__aiOpts?.shots
-  req = { ...req, shots: req.shots ?? devShots ?? 2 }
+  req = { ...req, shots: req.shots ?? devShots ?? DEVICE_SHOTS }
   const generator = () => Promise.resolve(localEngine.generator(signal))
   try {
     await localEngine.ensure(route.tier, signal)
@@ -134,6 +145,7 @@ export async function streamAi(req: AiRequest, signal: AbortSignal, onEvent: (e:
       explain: generator,
       emit: onEvent,
       streaming: true,
+      compact: true,
       act: makeAct({ engine: { chat: (r) => localEngine.chat({ ...r, signal }, route.tier) }, ctx: () => activeContext(signal), emit: onEvent, signal }),
     })
   } catch (e) {

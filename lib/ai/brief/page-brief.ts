@@ -255,6 +255,9 @@ function entriesFromItems(items: BriefItem[]): Entry[] {
 
 /** Choose what fits. Must-haves first, then by relevance, whole where it fits and one line where it does not. */
 function spend(entries: Entry[], budget: number, question: string): { chosen: Map<string, 'full' | 'short'>; hidden: number } {
+  // A small page goes whole, whatever is asked: picking parts of it saves little, and a digest that changes with every
+  // question makes the on-device model read the page again each time instead of remembering it.
+  if (entries.reduce((n, e) => n + e.full.length + 4, 0) <= budget / 2) return { chosen: new Map(entries.map((e) => [e.key, 'full'])), hidden: 0 }
   const scores = bm25(question, entries.map((e) => e.full))
   entries.forEach((e, i) => { e.score = (e.score || 0) + scores[i] })
   const chosen = new Map<string, 'full' | 'short'>()
