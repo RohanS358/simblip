@@ -265,6 +265,11 @@ export class LocalEngine {
     }
   }
 
+  /** Stop reading ahead, so something more urgent (live dictation) gets the processor. What was read is kept. */
+  stopWarming() {
+    this.warming?.abort()
+  }
+
   /** One chat completion. Requests are serialised: one model, one request. */
   chat(req: ChatRequest, tier?: Tier): Promise<ChatReply> {
     if (!req.background) this.warming?.abort()

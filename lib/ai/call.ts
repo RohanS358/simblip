@@ -5,7 +5,7 @@
 // and it listens. Everything runs in the browser (Whisper + Kokoro in workers); no audio leaves the device.
 
 import { create } from 'zustand'
-import { transcribe } from './speech'
+import { prepareSpeech, SLICE_MS, transcribe } from './speech'
 import { say, stopSpeaking, unlockAudio } from '@/lib/tts/say'
 import { useAiChat } from '@/lib/store/ai-chat'
 
@@ -68,6 +68,9 @@ let talking = false
 let floor = 0.01
 let loudFor = 0
 let quietFor = 0
+/** Live transcription of the turn being spoken: is a pass under way, and how much of the recording it covers. */
+let hearing = false
+let read = 0
 
 function level(): number {
   if (!analyser) return 0
@@ -83,9 +86,31 @@ function record() {
   // Never two recorders at once: a barge-in starts afresh while the one opened during "thinking" is still running.
   if (rec && rec.state === 'recording') (rec.ondataavailable = null), rec.stop()
   chunks = []
+  read = 0
   rec = new MediaRecorder(stream)
   rec.ondataavailable = (e) => e.data.size && chunks.push(e.data)
-  rec.start()
+  rec.start(SLICE_MS)
+}
+
+/** Write down what has been said so far, while it is being said. For reading only: the turn is transcribed again, carefully. */
+function hearSoFar() {
+  if (hearing || !rec || chunks.length === read) return
+  read = chunks.length
+  const mine = rec
+  hearing = true
+  void transcribe(new Blob(chunks, { type: rec.mimeType }), (_phase, p) => S().set({ loading: p }), true)
+    .then((text) => {
+      if (rec === mine && text && S().phase === 'hearing') S().set({ caption: text })
+    })
+    .catch(() => {})
+    .finally(() => { hearing = false })
+}
+
+/** End the turn now instead of waiting for silence (Enter). False when nobody is speaking. */
+export function finishTurn(): boolean {
+  if (S().phase !== 'hearing') return false
+  void endOfTurn()
+  return true
 }
 
 function stopRecording(): Promise<Blob> {
@@ -208,6 +233,7 @@ function tick() {
   if (p === 'speaking' && loudFor >= SPEECH_MS + 100) return bargeIn()
   if (p === 'listening' && loudFor >= SPEECH_MS) S().set({ phase: 'hearing' })
   if (p === 'hearing' && quietFor >= END_SILENCE_MS) void endOfTurn()
+  else if (p === 'hearing') hearSoFar()
   // A long quiet spell is not worth transcribing: start the recording afresh so it never grows.
   if (p === 'listening' && quietFor >= 10_000 && rec) {
     quietFor = 0
@@ -225,6 +251,7 @@ export async function startCall(d: { send: (text: string) => void; abort: () => 
   analyser.fftSize = 1024
   ctx.createMediaStreamSource(stream).connect(analyser)
   floor = 0.01
+  void prepareSpeech()
   listen()
   timer = setInterval(tick, 50)
 }

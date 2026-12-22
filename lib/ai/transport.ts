@@ -106,6 +106,8 @@ export async function warmAi(req: AiRequest): Promise<void> {
   if (messages) await localEngine.warm(messages, route.tier)
 }
 
+export const stopWarming = () => localEngine.stopWarming()
+
 /** Run one request wherever it belongs, reporting events as they happen. Always
  *  ends with exactly one `done` unless the request is aborted (which throws). */
 export async function streamAi(req: AiRequest, signal: AbortSignal, onEvent: (e: AiEvent) => void): Promise<void> {

@@ -31,7 +31,7 @@ import { renderMath } from '@/lib/text/katex-lazy'
 import { useKatexReady } from '@/lib/text/use-katex-ready'
 import { answerColumnSize, blocksToSimScript } from '@/lib/ai/explain'
 import { createDeck } from '@/lib/ai/make-deck'
-import { streamAi, useServerOnce, warmAi } from '@/lib/ai/transport'
+import { streamAi, stopWarming, useServerOnce, warmAi } from '@/lib/ai/transport'
 import { toolLabel, repeatsSteps } from '@/lib/tools/present'
 import { matchCommands, parseCommand, helpText, type Command } from '@/lib/ai/commands'
 import { getTool } from '@/lib/tools/registry'
@@ -45,7 +45,8 @@ import {
   ArrowUp, BrainCircuit, Check, Copy, GraduationCap, History, Loader2, Paperclip, Plus, Presentation as PresentationIcon, RotateCcw, Square, SquarePen, Trash2, X,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { MicButton } from './mic-button'
+import { MicButton, type Dictation } from './mic-button'
+import { finishTurn } from '@/lib/ai/call'
 import { CallBar, CallButton } from './call-bar'
 import { ChatContainerContent, ChatContainerFollow, ChatContainerRoot } from '@/components/ui/chat-container'
 import { Message, MessageContent } from '@/components/ui/message'
@@ -288,16 +289,18 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
   // or the cursor is in the panel, so one left open from last time costs no memory. A document or PDF is picked over per question, so it is not read
   // ahead; nor are attachments and lessons, which take other paths.
   const [engaged, setEngaged] = useState(false)
+  /** Speaking into the box: the words come first, so reading ahead waits. */
+  const [dictating, setDictating] = useState(false)
   const onDevice = route.where === 'device'
   useEffect(() => {
-    if (!engaged || !onDevice || busy || teacher || attachments.length > 0 || input.trimStart().startsWith('/')) return
+    if (!engaged || !onDevice || busy || dictating || teacher || attachments.length > 0 || input.trimStart().startsWith('/')) return
     const id = setTimeout(() => {
       const prompt = input.trim()
       const page = useContext && !READ_KINDS.has(pageKind) ? buildPanelContext(pageId, pageKind, prompt) : null
       void warmAi({ prompt, ...(page ?? {}), ...threadContext(pageId) })
     }, input.trim() ? 500 : 0)
     return () => clearTimeout(id)
-  }, [engaged, onDevice, busy, teacher, attachments, input, pageId, pageKind, useContext])
+  }, [engaged, onDevice, busy, dictating, teacher, attachments, input, pageId, pageKind, useContext])
 
   /** Run a script onto the canvas, its (0,0) landing at `origin`'s top-left
    *  rather than guessing — callers that want the result CENTERED on the
@@ -604,6 +607,26 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
   const sendRef = useRef(send)
   sendRef.current = send
 
+  // Speaking writes into the box as it is heard, after whatever was already typed there.
+  const boxRef = useRef<HTMLDivElement>(null)
+  const dictation = useRef<Dictation | null>(null)
+  const typed = useRef('')
+  const finishing = useRef(false)
+  const withTyped = (said: string) => [typed.current, said].filter(Boolean).join(' ')
+  /** Enter, or the send button. While dictating it ends the recording first, so the last words are not lost. */
+  const submit = async () => {
+    if (finishing.current) return
+    if (!dictation.current) return input.trim() || !finishTurn() ? void send(input) : undefined
+    finishing.current = true
+    try {
+      const said = await dictation.current.finish()
+      // Nothing back from the final pass: what is already in the box was heard and shown, so send that.
+      void sendRef.current(said ? withTyped(said) : inputRef.current)
+    } finally {
+      finishing.current = false
+    }
+  }
+
   const empty = turns.length === 0
 
   return (
@@ -846,11 +869,13 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
           </div>
         )}
         <CallBar />
+        <div ref={boxRef}>
         <PromptInput
           value={input}
-          onValueChange={setInput}
+          // Typing takes over from dictation: the words so far stay, and are no longer rewritten.
+          onValueChange={(v) => { dictation.current?.cancel(); setInput(v) }}
           isLoading={busy}
-          onSubmit={() => void send(input)}
+          onSubmit={() => void submit()}
           className="border-border/60 bg-card/60"
         >
           <PromptInputTextarea
@@ -921,22 +946,30 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
                 )}
               </div>
             </div>
-            {/* Ask out loud: Whisper transcribes on this device, and the question is sent as if typed. */}
-            {/* What was heard goes into the box to read and correct first; Enter sends it. */}
-            <MicButton disabled={busy} onText={(t) => setInput((cur) => (cur.trim() ? `${cur.trim()} ${t}` : t))} />
+            {/* Ask out loud: the words appear in the box while they are spoken, like typing. Enter sends; the mic button
+                only stops, to read and correct first. */}
+            <MicButton
+              disabled={busy}
+              dictation={dictation}
+              onStop={() => setDictating(false)}
+              onStart={() => { stopWarming(); setDictating(true); typed.current = input.trim(); boxRef.current?.querySelector('textarea')?.focus() }}
+              onPartial={(t) => setInput(withTyped(t))}
+              onText={(t) => setInput(withTyped(t))}
+            />
             <CallButton send={(t) => void sendRef.current(t)} abort={() => abortRef.current?.abort()} />
             <PromptInputAction tooltip={busy ? 'Stop' : 'Send'}>
               <Button
                 size="icon-sm"
                 className="rounded-full transition-transform duration-150 ease-strong active:scale-90"
                 disabled={!busy && !input.trim() && attachments.length === 0}
-                onClick={() => (busy ? abortRef.current?.abort() : void send(input))}
+                onClick={() => (busy ? abortRef.current?.abort() : void submit())}
               >
                 {busy ? <Square className="h-3 w-3 fill-current" /> : <ArrowUp className="h-4 w-4" strokeWidth={2.5} />}
               </Button>
             </PromptInputAction>
           </PromptInputActions>
         </PromptInput>
+        </div>
         {/* Under the box, like the Claude app: the mode on the left, the model and the context ring on the right. */}
         <div className="mt-1 flex min-w-0 items-center justify-between gap-2">
           <div className="flex min-w-0 items-center">

@@ -42,11 +42,27 @@ async function toSamples(blob: Blob): Promise<Float32Array> {
   }
 }
 
-/** Transcribe a recording on this device. Rejects on failure so the caller can say so. */
-export async function transcribe(blob: Blob, onProgress?: SpeechProgress): Promise<string> {
+let queue: Promise<unknown> = Promise.resolve()
+/** Transcribe a recording on this device. Rejects on failure so the caller can say so. One at a time: the model holds one
+ *  session, and live transcription asks again while the last pass may still be running. */
+export function transcribe(blob: Blob, onProgress?: SpeechProgress, live = false): Promise<string> {
+  const p = queue.then(() => transcribeNow(blob, onProgress, live))
+  queue = p.catch(() => {})
+  return p
+}
+
+const getWorker = () => (worker ??= new Worker(new URL('./speech.worker.ts', import.meta.url), { type: 'module' }))
+
+/** Load the speech models before they are needed (the pointer is on the mic button), so the first words appear at once. */
+export async function prepareSpeech(): Promise<void> {
+  const dev = await pickDevice()
+  if (!prepared) (prepared = true), getWorker().postMessage({ id: ++seq, device: dev })
+}
+let prepared = false
+
+async function transcribeNow(blob: Blob, onProgress?: SpeechProgress, live = false): Promise<string> {
   const [audio, dev] = await Promise.all([toSamples(blob), pickDevice()])
-  worker ??= new Worker(new URL('./speech.worker.ts', import.meta.url), { type: 'module' })
-  const w = worker
+  const w = getWorker()
   const id = ++seq
   const text = await new Promise<string>((resolve, reject) => {
     const done = () => {
@@ -62,13 +78,18 @@ export async function transcribe(blob: Blob, onProgress?: SpeechProgress): Promi
       else if (m.type === 'error') (done(), reject(new Error(m.message)))
     }
     w.addEventListener('message', onMsg)
-    w.postMessage({ id, audio, device: dev }, [audio.buffer])
+    w.postMessage({ id, audio, device: dev, live }, [audio.buffer])
   })
   return cleanTranscript(text)
 }
 
-/** Start recording. Resolves to a stop() that ends the recording and returns the audio. */
-export async function startRecording(): Promise<{ stop: () => Promise<Blob>; cancel: () => void }> {
+/** Recorded audio arrives in pieces this long, so what has been said so far can be transcribed while the student speaks. */
+export const SLICE_MS = 400
+
+/** Start recording. Resolves to a stop() that ends the recording and returns the audio. `onPartial` gets the words so far,
+ *  again and again as more is said: each pass reads the whole recording, so earlier words are corrected by later ones.
+ *  The live words come from the quick model; transcribe() on the finished recording gives the careful version. */
+export async function startRecording(onPartial?: (text: string) => void, onProgress?: SpeechProgress): Promise<{ stop: () => Promise<Blob>; cancel: () => void }> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } })
   const rec = new MediaRecorder(stream)
   const chunks: Blob[] = []
@@ -77,7 +98,16 @@ export async function startRecording(): Promise<{ stop: () => Promise<Blob>; can
   const ended = new Promise<Blob>((resolve) => {
     rec.onstop = () => (release(), resolve(new Blob(chunks, { type: rec.mimeType })))
   })
-  rec.start()
+  rec.start(SLICE_MS)
+  if (onPartial) void (async () => {
+    let read = 0
+    while (rec.state === 'recording') {
+      if (chunks.length === read) { await new Promise((r) => setTimeout(r, 100)); continue }
+      read = chunks.length
+      const text = await transcribe(new Blob(chunks, { type: rec.mimeType }), onProgress, true).catch(() => '')
+      if (text && rec.state === 'recording') onPartial(text)
+    }
+  })()
   const cap = setTimeout(() => rec.state === 'recording' && rec.stop(), MAX_RECORD_MS)
   return {
     stop: () => (clearTimeout(cap), rec.state === 'recording' && rec.stop(), ended),
