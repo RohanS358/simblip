@@ -19,6 +19,7 @@ import { asExample, demoFor, sameParts, sceneFaults, showRequest, watchLine, typ
 import { generateEditPlan, EditFailedError, EDIT_SYSTEM_COMPACT } from '@/lib/ai/edit'
 import { explain, toAnswerBlocks, EXPLAIN_SYSTEM_COMPACT, EXPLAIN_SYSTEM_PROMPT, EXPLAIN_SYSTEM_VOICE, VOICE_TOKENS } from '@/lib/ai/explain'
 import { readingSchema, diagramFor, recipeFor } from '@/lib/ai/question-diagram'
+import { answerWorked, isCalculation } from '@/lib/ai/worked'
 import { smallTalk } from '@/lib/ai/small-talk'
 import { fewShotMessages } from '@/lib/ai/few-shot'
 
@@ -333,6 +334,12 @@ export async function runAi(req: AiRequest, deps: RunDeps): Promise<void> {
   }
   const askModel = async (onToken?: (c: string) => void) => {
     const base = { generator: await deps.explain(), prior: conversation(req), names: req.pageNames }
+    // A calculation: the model writes the steps, the calculator does the numbers (lib/ai/worked.ts).
+    if (!req.voice && !req.reading && !req.teacher && isCalculation(req.prompt)) {
+      const context = req.history?.length && isFollowUp(req.prompt, req.history) ? req.history.slice(-2).map((h) => `${h.prompt}\n${saidIn(h)}`).join('\n') : undefined
+      const solved = await answerWorked(req.prompt, { generator: base.generator, onToken, context })
+      if (solved) return { markdown: solved.markdown, blocks: toAnswerBlocks(solved.markdown), backend: base.generator.name, arithmeticFixes: [] }
+    }
     if (!req.voice) return explain(req.prompt, { ...base, onToken, systemPrompt: deps.compact ? EXPLAIN_SYSTEM_COMPACT : EXPLAIN_SYSTEM_PROMPT })
     // In a call the chat shows exactly what is said: words, not symbols, one finished sentence after another.
     const spoken = spokenStream((s) => checkArithmetic(s).markdown)

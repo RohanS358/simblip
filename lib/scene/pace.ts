@@ -51,7 +51,8 @@ export async function paceScene(pageId: string, ids: string[]): Promise<Pace> {
   const box = made.find((o) => o.metadata.render === 'system')
   const bodies = made.filter((o) => o.behaviors.some((b) => b.enabled && b.type === 'rigidBody'))
   if (!box || !bodies.length) return { slow: false, stopAfterMs: null }
-  play(pageId, box.id)
+  // On the open page, not in the box: a box has solid walls, so in there nothing is ever seen to need more room.
+  play(pageId)
   await new Promise((r) => setTimeout(r, TRIAL_MS))
   const runs = bodies.map((o) => {
     const all = readBuffer(o.id)?.samples ?? []

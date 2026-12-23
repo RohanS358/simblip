@@ -59,7 +59,7 @@ async function ask(p) {
   const generator = (signal) => ({ name: 'eval', generate: async (system, user, onToken, shots = [], max) => { const { content } = await chat({ messages: [{ role: 'system', content: system }, ...shots, { role: 'user', content: user }], maxTokens: max, signal: backend === 'browser' ? signal : undefined }); onToken?.(content); return content } })
   const ctx = { pageId: id }
   if (!(await m.tryDirect(req, ctx, emit)))
-    await m.runAi(req, { script: async (s) => generator(s), explain: async () => generator(), emit, streaming: true, compact: true, act: m.makeAct({ engine: { chat }, ctx: () => ctx, emit }) })
+    await m.runAi(req, { script: async (s) => { if (process.argv.includes('--answers')) throw new Error('answers only'); return generator(s) }, explain: async () => generator(), emit, streaming: true, compact: true, act: m.makeAct({ engine: { chat }, ctx: () => ctx, emit }) })
   const done = events.filter((e) => e.event === 'done').at(-1)?.data ?? {}, scene = events.find((e) => e.event === 'scene')?.data
   const script = scene?.script ?? done.script ?? null
   return { id: p.id, lane: events.filter((e) => e.event === 'intent').at(-1)?.data, answer: done.answer ?? done.message ?? '', script, look: scene?.look, note: scene?.message, ready: Boolean(script && m.demoFor(p.q)?.script === script), at, calls }
