@@ -18,6 +18,7 @@ import { capabilityPrompt, isComputing, isOtherLanguage, matchLabs } from './cat
 import { lintStoryboard, storyboardSchema, type Beat, type Storyboard } from './storyboard'
 import { circuitRecipe, multiPinRecipe } from './recipes'
 import { cashflowRecipe } from './cashflow-recipe'
+import { mechanicsRecipe } from './mechanics-recipe'
 import { parsePlan, planSystemPrompt, planUserPrompt, type Level, type Plan } from './plan'
 
 export interface SceneObject { name: string; kind: string; params: Record<string, number>; channels: string[] }
@@ -41,7 +42,9 @@ export interface DirectorDeps { llm: Llm; runner: Runner; level: Level; onProgre
   /** Draw a small concept diagram for a step the simulator cannot show, so every section has a picture. */
   diagrams?: boolean | 'requested'
   /** A worked solution: its numbers are checked by recomputing them (solve.ts), so the "no simulation" caveat does not apply. */
-  solving?: boolean }
+  solving?: boolean
+  /** The full question or material the lesson was made from: a step's one-line scene may drop the numbers an exact recipe needs. */
+  source?: string }
 
 // ── number formatting ───────────────────────────────────────────────────────
 const CHANNEL_NAME: Record<string, string> = { I: 'current', V: 'voltage', P: 'power', x: 'horizontal position', y: 'height', speed: 'speed', omega: 'angular speed', ke: 'kinetic energy', angle: 'angle', vx: 'horizontal speed', vy: 'vertical speed' }
@@ -267,7 +270,7 @@ export async function directLesson(topic: string, planned: Plan, d: DirectorDeps
     // The step's own words usually name the circuit; when they only say "a circuit with two transistors", the topic and the
     // heading ("How does a differential amplifier work?") do.
     const recipe = step.scene
-      ? circuitRecipe(step.scene) ?? cashflowRecipe(step.scene) ?? (/\b(circuit|transistor|amplifier|op-?amp)\b/i.test(step.scene) ? multiPinRecipe(`${topic} ${step.heading}`.toLowerCase().replace(/\s+/g, ' ')) : null)
+      ? circuitRecipe(step.scene) ?? cashflowRecipe(step.scene) ?? mechanicsRecipe(step.scene) ?? (d.source && /\b(ramp|incline[d]?|slope|block|ball|dropped|falls?|thrown|projectile|launch(?:ed)?)\b/i.test(step.scene) ? mechanicsRecipe(`${step.scene}. ${d.source}`) : null) ?? (/\b(circuit|transistor|amplifier|op-?amp)\b/i.test(step.scene) ? multiPinRecipe(`${topic} ${step.heading}`.toLowerCase().replace(/\s+/g, ' ')) : null)
       : null
     const samePicture: boolean = !!recipeOnBoard && !recipe && !!step.scene && /\b(r\d|resistors?|bulbs?|lamps?|branch(es)?|current|voltage|battery|parallel|series|circuit)\b/i.test(step.scene)
     if (step.scene) {

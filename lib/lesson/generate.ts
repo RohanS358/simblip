@@ -104,7 +104,7 @@ export async function teachMaterial(m: MaterialLesson): Promise<void> {
     let plan = await planFromText(llm, system, user, topic, capsFor(m.brief), ac.signal)
     if (plan.unsure) throw new NeedsClarification(plan.unsure)
     if (m.mode === 'solve') plan = verifySolution(plan).plan
-    const { storyboard, warnings } = await directLesson(topic, plan, { llm, runner, level, signal: ac.signal, onProgress: set, diagrams: m.mode === 'solve' ? 'requested' : true, solving: m.mode === 'solve' })
+    const { storyboard, warnings } = await directLesson(topic, plan, { llm, runner, level, signal: ac.signal, onProgress: set, diagrams: m.mode === 'solve' ? 'requested' : true, solving: m.mode === 'solve', source: m.text })
     if (ac.signal.aborted) return
     useLesson.getState().set({ preparing: null })
     const pageId = openLessonPage(storyboard.title)

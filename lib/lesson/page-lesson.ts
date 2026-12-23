@@ -8,6 +8,7 @@ import { sentences } from './from-course'
 import { conceptDiagram, type Llm, type Runner } from './director'
 import { circuitRecipe } from './recipes'
 import { cashflowRecipe } from './cashflow-recipe'
+import { mechanicsRecipe } from './mechanics-recipe'
 import { extractJson } from './plan'
 import type { PageItem, PageReading } from './page-read'
 import { storyboardSchema, type Beat, type Storyboard } from './storyboard'
@@ -79,7 +80,7 @@ export async function illustrate(d: { llm: Llm; runner: Runner; signal?: AbortSi
     d.onProgress?.(`Drawing picture ${out.size + 1}…`)
     let script: string | null = null
     try {
-      const lint = lintSimScript(circuitRecipe(desc) ?? cashflowRecipe(desc) ?? (await d.llm.script(desc, d.signal)))
+      const lint = lintSimScript(circuitRecipe(desc) ?? cashflowRecipe(desc) ?? mechanicsRecipe(desc) ?? (await d.llm.script(desc, d.signal)))
       if (lint.ok && (await d.runner.ground(lint.cleaned)).ok) script = lint.cleaned
     } catch { /* fall back to a diagram */ }
     script ??= await conceptDiagram({ llm: d.llm, runner: d.runner, level: 'basic', signal: d.signal }, { heading: desc.slice(0, 70), say: [desc] })

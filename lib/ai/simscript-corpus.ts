@@ -119,6 +119,7 @@ export const KIND_CATALOG: KindInfo[] = [
   { kind: 'beam', domain: 'mechanics', label: 'beam', params: { mass: 3 } },
   { kind: 'wheel', domain: 'mechanics', label: 'wheel', params: { mass: 2 } },
   { kind: 'ground', domain: 'mechanics', label: 'ground' },
+  { kind: 'ruler', domain: 'mechanics', label: 'length ruler (true scale: 1 m = 1000 px)', scenarioOnly: true },
   { kind: 'spring', domain: 'mechanics', label: 'spring', scenarioOnly: true },
   { kind: 'rope', domain: 'mechanics', label: 'rope', scenarioOnly: true },
   { kind: 'rod', domain: 'mechanics', label: 'rod', scenarioOnly: true },
