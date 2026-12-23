@@ -132,7 +132,10 @@ export function problemScene(question: string, values?: Map<string, { value: num
   // The topic whose values are known; else the one the problem fits best.
   return all.find((s) => s.filled) ?? all[0] ?? null
 }
-function sceneOf(topic: string, values?: Map<string, { value: number }>): ProblemScene {
+function sceneOf(topic: string, known?: Map<string, { value: number }>): ProblemScene {
+  // "10 ohm carrying 2 A": the supply it needs follows.
+  const [i, r] = [known?.get('I')?.value, known?.get('R')?.value]
+  const values = topic === "Ohm's law and power" && known && !known.has('V') && i && r ? new Map([...known, ['V', { value: i * r }]]) : known
   const { look, make } = TOPIC_SCENES[topic]
   const show = (v: number) => String(Number(v.toPrecision(7)))
   let missing = 0, used = 0, named = 0

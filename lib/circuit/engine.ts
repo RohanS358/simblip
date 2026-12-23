@@ -812,8 +812,10 @@ const CLOSED = 1e3 // conductance of a closed switch / ammeter shunt
 const DIGITAL_HIGH_V = 5
 const DIGITAL_SOURCE_R = 20
 
-/** Parts whose own motion sets the pace: slowing the supply would only make them take minutes to start. */
-const KEEPS_TIME = new Set(['dc-machine', 'electric-motor', 'induction-motor', 'clock', 'counter4', 'pressure-plate'])
+/** Parts whose own motion sets the pace: slowing the supply would only make them take minutes to start. Transistors are here for
+ *  another reason: the simple model is only right near the operating point, and a differential pair followed through its whole
+ *  swing gives impossible voltages. Until that model is better, amplifiers play as they always have. */
+const KEEPS_TIME = new Set(['dc-machine', 'electric-motor', 'induction-motor', 'clock', 'counter4', 'pressure-plate', 'bjt', 'bjt-pnp', 'mosfet', 'mosfet-pmos'])
 
 /**
  * How much slower than life a circuit should play: 1, or less when what happens is too quick to see or to compute.

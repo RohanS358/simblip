@@ -226,6 +226,12 @@ const sameThing = (a: string, b: string): boolean => {
   return !mine.size || words(a).some((x) => mine.has(x))
 }
 
+/** Volts are not ohms, though 12 of either is 12. Only simple units are told apart; a compound one may be written many ways. */
+const clash = (a: string, b: string): boolean => {
+  const kind = (u: string) => /^(?:[pnumckMG])?(ohm|V|A|W|F|H|Hz|N|J|Pa|T|K|kg|g|m|s)$/.exec(tidyUnit(u))?.[1]?.replace('kg', 'g')
+  const x = kind(a), y = kind(b)
+  return Boolean(x && y && x !== y)
+}
 const close = (a: number, b: number) => Math.abs(a - b) <= 1e-6 * Math.max(Math.abs(a), Math.abs(b))
 /** What a name can stand for, by its first letter, for a value the model forgot to name. */
 const KINDS: [RegExp, RegExp][] = [
@@ -303,7 +309,7 @@ export class Working {
   /** Why this value cannot come from the problem, or '' when it does. */
   private notGiven(num: number, unit: string, name: string): string {
     const si = num * (unitScale(unit) ?? 1)
-    const same = (v: { num: number; unit: string }) => close(v.num * (unitScale(v.unit) ?? 1), si) || close(v.num, num) && (!v.unit || !unit)
+    const same = (v: { num: number; unit: string }) => !clash(v.unit, unit) && (close(v.num * (unitScale(v.unit) ?? 1), si) || close(v.num, num) && (!v.unit || !unit))
     const at = this.told.findIndex((v, i) => !this.used.has(i) && same(v))
     if (at >= 0) { this.used.add(at); return '' }
     const again = this.told.find(same)

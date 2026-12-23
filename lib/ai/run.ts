@@ -245,6 +245,8 @@ const isProblem = (req: AiRequest): boolean => {
   // The exact to-scale drawings cover these few; a transistor's divider is not one of them, however much it says "in series".
   return Boolean(topic) && !(DRAWN.has(topic as string) && recipeFor(req.prompt))
 }
+/** Topics whose general scene shows the idea at any numbers. */
+const GENERAL = new Set(["Newton's second law", 'Motion with constant acceleration', 'Work, energy and power', 'Waves', 'Capacitors'])
 const DRAWN = new Set(['Block on an incline', 'Projectile', 'Motion with constant acceleration', 'Series and parallel resistors', 'Resistors in series', 'Present worth', 'Equal yearly payments'])
 
 /** The scene for this request that needs no model: an exact drawing of the numbers in it. Everything else the model writes. In a
@@ -470,9 +472,11 @@ export async function runAi(req: AiRequest, deps: RunDeps): Promise<void> {
     if (problem && picked !== 'edit' && !req.voice && req.sceneAfter) {
       emit({ event: 'intent', data: 'both' })
       const answer = await runExplain(tok)
-      if (!working) return done({ message: 'Answered — review it, then add it to your notebook.', answer: answer.markdown, blocks: answer.blocks })
+      // Nothing was worked out, or the topic has only a general scene (a push on a block): the nearest working one, as for any question.
+      const plain = !working || (GENERAL.has(sheetFor(req.prompt)[0].topic) && !problemScene(req.prompt, (working as Working).values)?.filled) ? demoOf(req) : null
+      if (!working && !plain) return done({ message: 'Answered — review it, then add it to your notebook.', answer: answer.markdown, blocks: answer.blocks })
       done({ message: 'Answered — building a simulation to go with it…', answer: answer.markdown, blocks: answer.blocks, sceneComing: true })
-      const built = await buildProblem(working).catch(() => null)
+      const built = await (plain ? buildShown(plain) : buildProblem(working!)).catch(() => null)
       return emit({ event: 'scene', data: built ? { ...built, message: 'Answered, and built a simulation to go with it.' } : { message: 'Answered.' } })
     }
     const show = demo && !alreadyShown && !recipe && (picked !== 'simulate' || req.voice) ? demo : null
