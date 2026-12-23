@@ -183,7 +183,7 @@ Vc = Q*V : capacitor voltage at resonance : V`),
   S('Star load', /\bstar\b|\bwye\b/i, `
 Vp = VL/sqrt(3) : phase voltage : V
 Z = sqrt(R^2 + X^2) : impedance per phase : ohm
-IL = Vp/Z : line current equals phase current : A
+IL = Vp/Z : line current, equal to the phase current : A
 pf = R/Z : power factor
 P = 3*IL^2*R : total active power : W
 Q = 3*IL^2*X : total reactive power : var

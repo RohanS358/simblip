@@ -801,12 +801,13 @@ function applyChargeForces(w: World, frameScope: Scope) {
         const Bz = f.Bz(frameScope)
         // Lorentz force F = q·v×B with B = (0,0,Bz) out of the page, converted
         // through the same screen/physical Y-flip the rest of the engine uses.
-        const vx = c.body.velocity.x
-        const vy = c.body.velocity.y
-        Matter.Body.applyForce(c.body, p, {
-          x: q * -vy * Bz * BFIELD_SCALE,
-          y: q * vx * Bz * BFIELD_SCALE,
-        })
+        // A magnetic force turns the velocity and never changes its size. Pushing sideways once a step adds a little speed every
+        // time (80% in two seconds: the circle was a growing spiral), so the push is the one that turns it by the exact angle.
+        const { x: vx, y: vy } = c.body.velocity
+        const perForce = (STEP * (1000 / 60)) / c.body.mass // change of velocity (px per 1/60 s) for a unit force over one step
+        const turn = q * Bz * BFIELD_SCALE * perForce
+        const side = Math.sin(turn) / perForce, back = (1 - Math.cos(turn)) / perForce
+        Matter.Body.applyForce(c.body, p, { x: -vy * side - vx * back, y: vx * side - vy * back })
       }
     }
   }

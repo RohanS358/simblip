@@ -160,10 +160,12 @@ export function showValue(si: number, unit: string): string {
 const GREEK = 'alpha|beta|gamma|delta|epsilon|zeta|eta|theta|lambda|mu|nu|rho|sigma|tau|phi|omega|Delta|Phi|Omega'
 export const texName = (n: string): string => {
   if (n === 'pi') return '\\pi'
+  const word = /^(th|lam)([\w]*)$/.exec(n)
+  if (word) return `\\${word[1] === 'th' ? 'theta' : 'lambda'}${word[2] ? `_{${word[2]}}` : ''}`
   if (/^(?:pf|LMTD|COP|CPI|MIPS|NPV|SWR|BW|KE)$/.test(n)) return `\\text{${n}}`
   const m = new RegExp(`^(${GREEK}|[A-Za-z]|[α-ωΑ-Ω])_?(.*)$`).exec(n)
   if (!m) return n
-  const head = m[1].length > 1 ? `\\${m[1]}` : m[1]
+  const head = m[1].length > 1 ? `\\${m[1]}` : /^(?:wn|wd|w0)$/.test(n) ? '\\omega' : m[1]
   return m[2] ? `${head}_{${m[2].replace(/_/g, '')}}` : head
 }
 /** What a model writes, as the calculator reads it. */
@@ -210,7 +212,9 @@ function gauss(A: number[][], b: number[]): number[] | null {
 
 // ── The working, line by line ───────────────────────────────────────────────
 export interface WorkedValue { name: string; value: number; unit: string; what: string; given: boolean }
-const CONSTANTS = /^(?:g|c|c0|e|q|qe|me|mp|h|k|kB|R|eps0|epsilon0|e0|mu0|u0|rho|rhow|gammaw|rg|VBE|Vbe|VD|VT|Sm|sg|ga|gamma|Pn|n1|n2|mr|mur|er)$/
+const CONSTANTS = /^(?:g|c0|qe|me|mp|kB|eps0|epsilon0|e0|mu0|u0|rhow|gammaw|rg|VBE|Vbe|VD|VT|Sm|ga|gamma|n1|mr|mur)$/
+/** Constants whose letter also names an ordinary quantity: only their own value is excused. */
+const CONSTANT_VALUES = new Set([287, 0.287, 8.314, 3e8, 1.6e-19, 1.67e-27, 9.11e-31, 6.626e-34, 1000, 9810, 4200, 4180, 0.7])
 
 /** The name of a step, without the hints the sheet gives the model after a comma or in brackets. */
 const title = (w: string) => { const t = w.trim().split(/[,(;]/)[0].trim(); return t ? t[0].toUpperCase() + t.slice(1) : '' }
@@ -239,9 +243,12 @@ export class Working {
   private waiting: Line[] = []
   /** The formula sheet by name: what a name means when the model uses it without defining it, and what its formula should be. */
   private sheet = new Map<string, Line>()
+  private solved = new Map<string, Line>()
   constructor(private question: string) {
     for (const s of sheetFor(question)) for (const l of s.lines.split('\n')) {
       if (l.startsWith('if ')) { this.tests.push(l.slice(3).split(' | ') as [string, string, string]); continue }
+      const eq = /^solve .+? for ([\w, ]+) : ([^:]+?)(?: : (.+))?$/.exec(l)
+      if (eq) for (const name of eq[1].split(', ')) this.solved.set(name, { name, expr: '', what: eq[2].split(/[,(]/)[0].trim(), unit: (eq[3] ?? '').trim() })
       const m = /^(\w+) = (.+?) : ([^:]+?)(?: : (.+))?$/.exec(l)
       if (m && !this.sheet.has(m[1])) this.sheet.set(m[1], { name: m[1], expr: m[2], what: m[3].split(/[,(]/)[0].trim(), unit: (m[4] ?? '').trim() })
     }
@@ -278,7 +285,7 @@ export class Working {
     if (!Number.isFinite(num)) return ''
     const unit = m[3].trim(), scale = unitScale(unit)
     // The one thing a student must never be handed: a number nobody gave, or 12 Ω where the problem says 12 V.
-    const wrong = this.values.has(name) || CONSTANTS.test(name) ? '' : this.notGiven(num, unit, name)
+    const wrong = this.values.has(name) || CONSTANTS.test(name) || CONSTANT_VALUES.has(num) ? '' : this.notGiven(num, unit, name)
     if (wrong) this.faults.push(`given ${name} = ${m[2]} ${unit}: ${wrong}`)
     this.values.set(name, { name, value: num * (scale ?? 1), unit: scale === null ? '' : unit, what: '', given: true })
     const u = tidyUnit(unit)
@@ -425,7 +432,9 @@ export class Working {
   }
 
   private solve(text: string): string {
-    const [eqText, what = '', unit = ''] = text.split(/\s+:\s*|:\s+/)
+    const [eqText, what0 = '', unit0 = ''] = text.split(/\s+:\s*|:\s+/)
+    const known = [...this.solved.values()].find((l) => new RegExp(`\\b${l.name}\\b`).test(eqText))
+    const what = what0.trim() || known?.what || '', unit = unit0.trim() || known?.unit || ''
     const wanted = (/\s+for\s+([\w\s,]+)$/i.exec(eqText)?.[1] ?? '').split(/[,\s]+/).filter((n) => n && n !== 'and')
     for (const n of wanted) if (this.values.get(n)?.given) { this.faults.push(`${n} is what has to be found, so it cannot be a given value.`); this.values.delete(n) }
     const eqs = eqText.replace(/\s+for\s+[\w\s,]+$/i, '').split(/[,;]|\band\b/).map(formula).filter((e) => e.split('=').length === 2)
@@ -453,6 +462,15 @@ export class Working {
       else { const r = evalExpr(s.expr, scope); if (r.error) return null; scope[s.name] = r.value }
     }
     return scope
+  }
+
+  /** What a given name stands for, from the sheet's list of values ("r compression ratio; T1 temperature …"). */
+  meaning(name: string): string {
+    for (const s of sheetFor(this.question)) for (const part of s.uses.split(/[;.]\s*/)) {
+      const m = /^(\w+)\s+(?!and\b)(?:the |a |an )?([a-z][^,(]*)/.exec(part)
+      if (m && m[1] === name) return m[2].trim()
+    }
+    return name
   }
 
   /** What was asked for, first to last. */
@@ -572,23 +590,25 @@ export async function answerWorked(question: string, opts: { generator: SimScrip
 
 // ── What goes on the page with it ───────────────────────────────────────────
 const words = (v: WorkedValue) => title(v.what) || v.name
-const bare = (v: WorkedValue): [number, string] => { const u = tidyUnit(v.unit), k = unitScale(u) ?? 1; return [k, texUnit(u).replace(/^\\ \\text\{(.*)\}$/, '$1').replace('\\%', '%').replace(/^-$/, '')] }
+/** A unit to put on an axis whose largest value is `top`, and what to divide by. */
+const bare = (v: WorkedValue, top: number): [number, string] => { let u = tidyUnit(v.unit), k = unitScale(u) ?? 1; const step = PREFIXABLE.test(u) && [['G', 1e9], ['M', 1e6], ['k', 1e3], ['', 1], ['m', 1e-3], ['u', 1e-6], ['n', 1e-9], ['p', 1e-12]].find(([, x]) => top / k >= (x as number)) as [string, number] | false | undefined; if (step) { u = step[0] + u; k *= step[1] } return [k, texUnit(u).replace(/^\\ \\text\{(.*)\}$/, '$1').replace('\\%', '%').replace(/^-$/, '')] }
 
 /** The results, as a card to stand beside the scene. */
 export function resultsCard(w: Working): string {
   const rows = w.results().slice(0, 6).map((v) => `- ${words(v)}: $${texName(v.name)} = ${showValue(v.value, v.unit)}$`)
-  return `var results = create("text", { width: 320, text: ${JSON.stringify(`### Worked results\n${rows.join('\n')}`)} });`
+  return `var results = create("text", { width: 400, text: ${JSON.stringify(`### Worked results\n${rows.join('\n')}`)} });`
 }
 
 /** The graph of a sweep, as a scene. */
 export function sweepScene(w: Working): { script: string; look: string } | null {
   const s = w.sweep()
   if (!s) return null
-  const [kx, ux] = bare(s.given), [ky, uy] = bare(s.result), r = (v: number) => Number(v.toPrecision(4))
-  const xName = `${title(s.given.what) || s.given.name}${ux ? ` (${ux})` : ''}`, yName = `${words(s.result)}${uy ? ` (${uy})` : ''}`
+  const top = (xs: number[]) => Math.max(...xs.map(Math.abs)), [kx, ux] = bare(s.given, top(s.x)), [ky, uy] = bare(s.result, top(s.y)), r = (v: number) => Number(v.toPrecision(4))
+  const given = w.meaning(s.given.name)
+  const xName = `${title(given)}${ux ? ` (${ux})` : ''}`, yName = `${words(s.result)}${uy ? ` (${uy})` : ''}`
   const up = s.y[10] > s.y[0], steady = s.y.every((v, i) => !i || (up ? v >= s.y[i - 1] : v <= s.y[i - 1]))
   return {
-    script: [`var chart = create("chart", { type: "line", width: 520, height: 320, title: ${JSON.stringify(`${yName} against ${xName}`)}, labels: ${JSON.stringify(s.x.map((v) => String(r(v / kx))))}, series: { ${JSON.stringify(yName)}: ${JSON.stringify(s.y.map((v) => r(v / ky)))} } });`, resultsCard(w)].join('\n'),
-    look: steady ? `The graph shows how the ${words(s.result).toLowerCase()} ${up ? 'rises' : 'falls'} as ${s.given.name} is made larger. Your value is in the middle.` : `The graph shows how the ${words(s.result).toLowerCase()} changes with ${s.given.name}. Your value is in the middle.`,
+    script: [`var heading = create("text", { width: 520, text: ${JSON.stringify(`### ${yName} against ${xName}`)} });`, `var chart = create("chart", { type: "line", width: 520, height: 320, labels: ${JSON.stringify(s.x.map((v) => String(r(v / kx))))}, series: { ${JSON.stringify(yName)}: ${JSON.stringify(s.y.map((v) => r(v / ky)))} } });`, resultsCard(w)].join('\n'),
+    look: steady ? `The graph shows how the ${words(s.result).toLowerCase()} ${up ? 'rises' : 'falls'} as the ${given} is made larger. Your value is in the middle.` : `The graph shows how the ${words(s.result).toLowerCase()} changes with the ${given}. Your value is in the middle.`,
   }
 }

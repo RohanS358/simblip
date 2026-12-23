@@ -54,3 +54,14 @@ export function hangFromHinge(script: string): string {
   }
   return out
 }
+
+const STAGED = /create\(\s*"(?:mass|block|wheel|ground|hinge|spring|rope|rod|damper|beam|motor|charge|efield|bfield|dielectric|heat-block|torsion-pendulum|light-source|thin-lens|optical-mirror|optical-screen|slit|prism|glass-block|wave-source|wave-boundary|transmission-line|quantum-well|tunnel-barrier|rect|circle|polygon)"/
+
+/** A circuit needs no stage: it lays itself out. A box drawn round one was mostly empty, said "mechanics", and pushed it off the page. */
+export function unboxCircuit(script: string): string {
+  if (STAGED.test(script)) return script
+  const box = /^[ \t]*(?:var|let|const)\s+(\w+)\s*=\s*create\(\s*"system"[^\n]*\n?/m.exec(script)
+  if (!box) return script
+  const rest = script.replace(box[0], '').replace(new RegExp(`^[ \\t]*${box[1]}\\.setvar\\([^\\n]*\\n?`, 'gm'), '')
+  return new RegExp(`\\b${box[1]}\\b`).test(rest.replace(/"[^"\n]*"/g, '')) ? script : rest
+}

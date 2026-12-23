@@ -20,7 +20,7 @@ import { generateEditPlan, EditFailedError, EDIT_SYSTEM_COMPACT } from '@/lib/ai
 import { explain, toAnswerBlocks, EXPLAIN_SYSTEM_COMPACT, EXPLAIN_SYSTEM_PROMPT, EXPLAIN_SYSTEM_VOICE, VOICE_TOKENS } from '@/lib/ai/explain'
 import { readingSchema, diagramFor, recipeFor } from '@/lib/ai/question-diagram'
 import { sheetFor } from '@/lib/ai/formulas'
-import { problemScene, type ProblemScene } from '@/lib/ai/problem-scenes'
+import { departs, problemScene, type ProblemScene } from '@/lib/ai/problem-scenes'
 import { engineFacts, withFacts } from '@/lib/ai/engine-facts'
 import { answerWorked, isCalculation, resultsCard, sweepScene, unitScale, valuesIn, type Working } from '@/lib/ai/worked'
 import { smallTalk } from '@/lib/ai/small-talk'
@@ -320,6 +320,9 @@ export const pickIntent = (req: AiRequest): Intent =>
         : classifyIntent(req.prompt, Boolean(req.pageDigest), req.hasSelection ?? false)
     : req.intent
 
+/** The numbers a scene is made with, part by part, for the model to build with. */
+const settings = (script: string): string => [...script.matchAll(/^var (\w+) = create\("([\w-]+)", (\{.*\})\);$/gm)].filter((m) => !/^(?:system|slider)$/.test(m[2])).map((m) => `${m[1]} (${m[2]}) ${m[3]}`).join('; ') + (/sys\.setvar\([^)]*\)/.exec(script)?.[0].replace(/^/, '; ') ?? '')
+
 /** A simulation that comes later than this has missed the conversation it belongs to. */
 const BUILD_WAIT_MS = 25_000
 
@@ -397,12 +400,15 @@ export async function runAi(req: AiRequest, deps: RunDeps): Promise<void> {
     if (!near?.filled) { const g = sweepScene(w); return g && { ...g, by: 'graph' } }
     const card = resultsCard(w), done = (script: string, look: string, by: 'model' | 'example') => ({ script: `${script.trim()}\n${card}`, look, by })
     const electrical = w.results().filter((v) => /^[mukM]?(?:V|A|W)$/.test(v.unit.replace(/[µμ]/g, 'u')) || unitScale(v.unit) === 1 && /current|voltage|power/i.test(v.what))
-    const read = (script: string) => { const t = deps.trial?.(script); return { faults: t?.faults ?? [], agrees: electrical.filter((v) => t?.readings.some((x) => Math.abs(x - Math.abs(v.value)) <= 0.04 * Math.abs(v.value))) } }
+    const read = (script: string) => { const t = deps.trial?.(script); return { faults: t?.faults ?? [], readings: t?.readings.length ?? 0, agrees: electrical.filter((v) => t?.readings.some((x) => Math.abs(x - Math.abs(v.value)) <= 0.04 * Math.abs(v.value))) } }
     const right = read(near.filled)
     const given = [...w.values.values()].filter((v) => v.given)
+    const circuit = right.readings > 0
     const check = (script: string): string[] => {
       const basic = sceneFaults(script)
       if (basic.length) return basic
+      // A circuit is judged by its meters. Anything else has none to read, so its parts and settings must be the problem's.
+      if (!circuit) { const off = departs(script, near.filled!); return off.length ? off : read(script).faults }
       const mine = read(script)
       if (mine.faults.length) return mine.faults
       const lost = right.agrees.filter((v) => !mine.agrees.includes(v))
@@ -411,7 +417,7 @@ export async function runAi(req: AiRequest, deps: RunDeps): Promise<void> {
     const late = new AbortController()
     const timer = setTimeout(() => late.abort(), BUILD_WAIT_MS)
     try {
-      const ask = `${showRequest(req.prompt)}\nBuild the same circuit or set-up as the example, with these values (SI units): ${given.map((v) => `${v.name} = ${Number(v.value.toPrecision(6))}`).join(', ')}.`
+      const ask = `${showRequest(req.prompt)}\nBuild the same circuit or set-up as the example, ${circuit ? `with these values (SI units): ${given.map((v) => `${v.name} = ${Number(v.value.toPrecision(6))}`).join(', ')}` : `with these settings: ${settings(near.filled)}`}.`
       const built = await generateSimScript(ask, { systemPrompt: sceneCard(req.prompt), example: asExample({ script: near.example, look: near.look }), check, repairs: 1, generator: await deps.script(late.signal) })
       return done(built.script, (sameParts(built.script, near.filled) ? null : watchLine(built.script)) ?? near.look, 'model')
     } catch (e) {

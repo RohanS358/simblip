@@ -418,7 +418,7 @@ export function executeSimScript(
         z: nextZ(),
         behaviors,
         parameters: {},
-        metadata: { render: def.render, nameExplicit: !!props.name },
+        metadata: { render: def.render, ...(def.render === 'field' ? { fieldKind: normalKind === 'bfield' ? 'b' : 'e' } : {}), nameExplicit: !!props.name },
       }
 
     // ── Optics component ──────────────────────────────────────────────────────

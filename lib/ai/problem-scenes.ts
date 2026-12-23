@@ -28,7 +28,7 @@ const three = (n: Num, delta: boolean) => {
   const VL = Number(n('VL', 400)), X = Number(n('X', 9)), phases = ['a', 'b', 'c']
   return js(`var src = create("three-phase-source", { V: ${Number((VL / Math.sqrt(3)).toPrecision(5))}, f: ${n('f', 50)}, name: "${VL} V line" });`,
     ...phases.map((p) => js(R(`r${p}`, n('R', 12), `R${p}`), `var l${p} = create("inductor", { L: ${Number((X / (2 * Math.PI * Number(n('f', 50)))).toPrecision(5))}, name: "X${p} ${X} ohm" });`)),
-    ...phases.map((p, i) => w(`src.${p} r${p}.a`, `r${p}.b l${p}.a`, `l${p}.b src.${delta ? phases[(i + 1) % 3] : 'n'}`)), 'graph.plot(ra.I);', 'graph.plot(rb.I);', 'graph.plot(rc.I);')
+    ...phases.map((p, i) => w(`src.${p} r${p}.a`, `r${p}.b l${p}.a`, `l${p}.b src.${delta ? phases[(i + 1) % 3] : 'n'}`)), 'graph.plot(ra.V);', 'graph.plot(rb.V);', 'graph.plot(rc.V);')
 }
 
 export const TOPIC_SCENES: Record<string, TopicScene> = {
@@ -38,9 +38,9 @@ export const TOPIC_SCENES: Record<string, TopicScene> = {
   'Nodal analysis': { look: 'Both sources feed the same node, and the voltage across the middle resistor is the node voltage.',
     make: (n) => js(BAT('e1', n('V1', 20), 'V1'), R('r1', n('R1', 5), 'R1'), R('r3', n('R3', 25), 'R3'), R('r2', n('R2', 15), 'R2'), BAT('e2', n('V2', 40), 'V2'),
       w('e1.positive r1.a', 'r1.b r3.a', 'r3.b e1.negative', 'r1.b r2.a', 'r2.b e2.positive', 'e2.negative e1.negative'), slide('R3 (ohm)', 'r3', 'R', n('R3', 25)), 'graph.plot(r3.V);') },
-  'Bridge circuit': { look: 'The meter branch in the middle carries almost no current when the bridge is close to balance. Move the slider to balance it.',
+  'Bridge circuit': { look: 'The two lines are the voltages of the two midpoints. Move the slider until they meet, and the bridge is balanced.',
     make: (n) => js(BAT('e', n('V', 12)), R('r1', n('R1', 120), 'R1'), R('r2', n('R2', 240), 'R2'), R('r3', n('R3', 100), 'R3'), R('r4', n('R4', 180), 'R4'), R('rg', n('Rg', 40), 'Galvanometer'),
-      w('e.positive r1.a', 'e.positive r3.a', 'r1.b r2.a', 'r3.b r4.a', 'r2.b e.negative', 'r4.b e.negative', 'r1.b rg.a', 'rg.b r3.b'), slide('R4 (ohm)', 'r4', 'R', n('R4', 180)), 'graph.plot(rg.I);') },
+      w('e.positive r1.a', 'e.positive r3.a', 'r1.b r2.a', 'r3.b r4.a', 'r2.b e.negative', 'r4.b e.negative', 'r1.b rg.a', 'rg.b r3.b'), slide('R4 (ohm)', 'r4', 'R', n('R4', 180)), 'graph.plot(r2.V);', 'graph.plot(r4.V);') },
   'Thevenin and maximum power': { look: 'The load takes the most power when its resistance equals the resistance behind the terminals. Move the slider either way and its power falls.',
     make: (n) => { const [r1, r2, r3] = [n('R1', 6), n('R2', 12), n('R3', 2)].map(Number), rl = Number((r3 + (r1 * r2) / (r1 + r2)).toPrecision(5)); return js(BAT('e', n('V', 36)), R('r1', String(r1), 'R1'), R('r2', String(r2), 'R2'), R('r3', String(r3), 'R3'), R('load', String(rl), 'Load'),
       w('e.positive r1.a', 'r1.b r2.a', 'r2.b e.negative', 'r1.b r3.a', 'r3.b load.a', 'load.b e.negative'), slide('Load (ohm)', 'load', 'R', String(rl)), 'graph.plot(load.P);') } },
@@ -59,15 +59,15 @@ export const TOPIC_SCENES: Record<string, TopicScene> = {
     make: (n) => js(BAT('e', n('V', 24)), R('r', n('R', 12), 'R'), `var l = create("inductor", { L: ${n('L', 2)} });`, w('e.positive r.a', 'r.b l.a', 'l.b e.negative'), slide('R (ohm)', 'r', 'R', n('R', 12)), 'graph.plot(l.I);') },
   'Transient of a series RLC circuit': { look: 'The capacitor voltage shows whether the circuit rings or settles. Raise the resistance and the ringing disappears.',
     make: (n) => js(BAT('e', n('V', 12)), R('r', n('R', 40), 'R'), `var l = create("inductor", { L: ${n('L', 1)} });`, `var c = create("capacitor", { C: ${n('C', 0.0002)} });`, w('e.positive r.a', 'r.b l.a', 'l.b c.a', 'c.b e.negative'), slide('R (ohm)', 'r', 'R', n('R', 40)), 'graph.plot(c.V);') },
-  'Series ac circuit': { look: 'The resistor voltage follows the current, and the same current flows through every part.',
+  'Series ac circuit': { look: 'The graph is the voltage across the resistor, which rises and falls exactly in step with the current.',
     make: (n) => js(AC('src', n('V', 120), n('f', 50)), R('r', n('R', 30), 'R'), `var l = create("inductor", { L: ${n('L', 0.1)} });`, n('C', 0) !== '0' ? `var c = create("capacitor", { C: ${n('C', 0)} });` : '',
-      w('src.positive r.a', 'r.b l.a', ...(n('C', 0) !== '0' ? ['l.b c.a', 'c.b src.negative'] : ['l.b src.negative'])), slide('R (ohm)', 'r', 'R', n('R', 30)), 'graph.plot(r.I);') },
-  Resonance: { look: 'At the resonant frequency the coil and the capacitor cancel, so the current is at its largest. Move the frequency away and it drops.',
-    make: (n) => { const f0 = 1 / (2 * Math.PI * Math.sqrt(Number(n('L', 0.01)) * Number(n('C', 0.00001)))); return js(AC('src', n('V', 5), String(Number(f0.toPrecision(5)))), R('r', n('R', 20), 'R'), `var l = create("inductor", { L: ${n('L', 0.01)} });`, `var c = create("capacitor", { C: ${n('C', 0.00001)} });`, w('src.positive r.a', 'r.b l.a', 'l.b c.a', 'c.b src.negative'), slide('Frequency (Hz)', 'src', 'f', String(Number(f0.toPrecision(4)))), 'graph.plot(r.I);') } },
-  'Star load': { look: 'The three line currents are equal in size and a third of a cycle apart.', make: (n) => three(n, false) },
+      w('src.positive r.a', 'r.b l.a', ...(n('C', 0) !== '0' ? ['l.b c.a', 'c.b src.negative'] : ['l.b src.negative'])), slide('R (ohm)', 'r', 'R', n('R', 30)), 'graph.plot(r.V);') },
+  Resonance: { look: 'At the resonant frequency the coil and the capacitor cancel, so the resistor gets the whole supply voltage. Move the frequency away and it drops.',
+    make: (n) => { const f0 = 1 / (2 * Math.PI * Math.sqrt(Number(n('L', 0.01)) * Number(n('C', 0.00001)))); return js(AC('src', n('V', 5), String(Number(f0.toPrecision(5)))), R('r', n('R', 20), 'R'), `var l = create("inductor", { L: ${n('L', 0.01)} });`, `var c = create("capacitor", { C: ${n('C', 0.00001)} });`, w('src.positive r.a', 'r.b l.a', 'l.b c.a', 'c.b src.negative'), slide('Frequency (Hz)', 'src', 'f', String(Number(f0.toPrecision(4)))), 'graph.plot(r.V);') } },
+  'Star load': { look: 'The three resistor voltages follow the three line currents: equal in size and a third of a cycle apart.', make: (n) => three(n, false) },
   'Delta load': { look: 'Each branch has the full line voltage across it, and the three currents are a third of a cycle apart.', make: (n) => three(n, true) },
   Transformer: { look: 'The secondary voltage is smaller and the secondary current larger, by the same ratio.',
-    make: (n) => { const V1 = Number(n('V1', 1100)), V2 = Number(n('V2', 110)), S = Number(n('S', 5000)); return js(AC('src', String(V1), n('f', 50)), `var tr = create("transformer", { n: ${Number((V1 / V2).toPrecision(6))} });`, R('load', String(Number(((V2 * V2) / S).toPrecision(5))), 'Full load'), w('src.positive tr.p1', 'tr.p2 src.negative', 'tr.s1 load.a', 'load.b tr.s2'), 'graph.plot(load.V);', 'graph.plot(load.I);') } },
+    make: (n) => { const V1 = Number(n('V1', 1100)), V2 = Number(n('V2', 110)), S = Number(n('S', 5000)); return js(AC('src', String(V1), n('f', 50)), `var tr = create("transformer", { n: ${Number((V1 / V2).toPrecision(6))} });`, R('load', String(Number(((V2 * V2) / S).toPrecision(5))), 'Full load'), w('src.positive tr.p1', 'tr.p2 src.negative', 'tr.s1 load.a', 'load.b tr.s2'), 'graph.plot(load.V);') } },
   'DC motor': { look: 'The current is large while the motor starts, and falls as the back voltage builds up with speed.',
     make: (n) => { const V = Number(n('V', 220)), Ra = Number(n('Ra', 0.5)), Ia = Number(n('Ia', 30)), k = (V - Ia * Ra) / ((2 * Math.PI * Number(n('N', 1200))) / 60); return js(BAT('e', String(V)), `var m = create("dc-machine", { Ra: ${Ra}, k: ${Number(k.toPrecision(5))}, J: ${Number(Math.max(0.5, (k * k) / Ra / 20).toPrecision(3))}, load: ${Number((k * Ia).toPrecision(5))}, name: "Motor" });`, w('e.positive m.positive', 'm.negative e.negative'), 'graph.plot(m.I);', 'graph.plot(m.omega);') } },
   'Induction motor, output known': { look: 'The rotor speeds up until it turns a little slower than the field, and that small difference is the slip.',
@@ -106,7 +106,7 @@ export const TOPIC_SCENES: Record<string, TopicScene> = {
   'Parallel-plate capacitor': { look: 'Raise the permittivity with the slider and the field between the plates gets weaker.',
     make: (n) => js(`var slab = create("dielectric", { x: 200, y: 180, width: 360, height: 200, epsr: ${n('er', 3)}, sigma: ${Number(((8.854e-12 * Number(n('er', 3)) * Number(n('V', 200))) / Number(n('d', 0.004))).toPrecision(4))} });`, `var er = create("slider", { x: 200, y: 420, min: 1, max: 12, value: ${n('er', 3)}, label: "Relative permittivity", targetParamName: "epsr", targetObjectId: slab });`, 'graph.plot(slab.E);') },
   'Refraction through a slab': { look: 'The ray bends towards the normal as it enters the glass, and leaves parallel to the way it came in.',
-    make: (n) => js(mech(760, 460, 'optics'), `var src = create("light-source", { x: 60, y: 90, rotation: ${Math.round((Number(n('th1', 0.5)) * 180) / Math.PI)} });`, `var glass = create("glass-block", { x: 300, y: 120, width: 180, height: 260, n: ${n('n2', 1.5)} });`) },
+    make: (n) => js(mech(760, 600, 'optics'), `var src = create("light-source", { x: 60, y: 90, rotation: ${Math.round((Number(n('th1', 0.5)) * 180) / Math.PI)} });`, `var glass = create("glass-block", { x: 300, y: 60, width: 180, height: 500, n: ${n('n2', 1.5)} });`) },
   'Thin lens': { look: 'The lens bends the light so that it meets on the far side, where the image forms.',
     make: (n) => { const f = Number(n('f', 0.1)), u = Number(n('u', 0.3)), v = Math.max(0.05, (u * f) / Math.max(u - f, 0.01)), k = Math.min(1000, 700 / (u + v)), at = (m: number) => Math.round(80 + m * k); return js(mech(at(u + v) + 100, 400, 'optics'), 'var src = create("light-source", { x: 80, y: 200 });', `var lens = create("thin-lens", { x: ${at(u)}, y: 140, f: ${Math.round(f * k)}, name: "f = ${Number((f * 100).toPrecision(3))} cm" });`, `var scr = create("optical-screen", { x: ${at(u + v)}, y: 120 });`) } },
   'Double slit': { look: 'The light spreads out from the slits, and the bright and dark bands form on the screen.',
@@ -142,3 +142,32 @@ function sceneOf(topic: string, values?: Map<string, { value: number }>): Proble
 }
 /** Values a problem may leave out, with the usual number standing in. */
 const OPTIONAL = new Set(['f', 'VBE', 'beta', 'VD', 'S', 'N', 'n2', 'K'])
+
+type Part = { kind: string; numbers: Map<string, number> }
+const LOOKS_ONLY = /^(?:x|y|width|height|rotation|min|max|step|value|radius|opacity|strokeWidth)$/
+const partsOf = (script: string): Part[] =>
+  [...script.matchAll(/create\(\s*"([\w-]+)"\s*(?:,\s*(\{[\s\S]*?\})\s*)?\)\s*;/g)].filter((m) => !/^(?:system|slider|text|note)$/.test(m[1])).map((m) => ({
+    kind: m[1], numbers: new Map([...(m[2] ?? '').matchAll(/\b(\w+)\s*:\s*(-?\d+(?:\.\d+)?(?:e[-+]?\d+)?)\b/gi)].filter((p) => !LOOKS_ONLY.test(p[1])).map((p) => [p[1], Number(p[2])])),
+  }))
+
+/** Where a scene departs from the correct one: a part of another kind, or a setting that is not the problem's. */
+export function departs(script: string, right: string): string[] {
+  const out: string[] = [], mine = partsOf(script)
+  for (const want of partsOf(right)) {
+    const off = (p: Part) => [...want.numbers].filter(([k, v]) => { const got = p.numbers.get(k); return got === undefined ? v !== 0 : Math.abs(got - v) > 0.02 * Math.abs(v) + 1e-12 })
+    const same = mine.filter((p) => p.kind === want.kind).sort((a, b) => off(a).length - off(b).length)
+    if (!same.length) { out.push(`There is no "${want.kind}" in it: this problem needs one.`); continue }
+    mine.splice(mine.indexOf(same[0]), 1)
+    const wrong = off(same[0])
+    if (wrong.length) out.push(`The "${want.kind}" must have ${wrong.map(([k, v]) => `${k}: ${v}`).join(', ')}.`)
+  }
+  // What is there twice is as wrong as what is missing: a cash flow with every payment entered two ways is worth double.
+  if (mine.length) out.push(`Leave out the extra ${[...new Set(mine.map((p) => `"${p.kind}"`))].join(' and ')}: it is not part of this problem.`)
+  const amounts = (t: string) => (t.match(/amount:\s*-?[\d.]+/g) ?? []).map((x) => x.replace(/\s/g, '')).sort().join()
+  if (/"cashflow"/.test(right) && amounts(script) !== amounts(right)) out.push(`Enter each payment once, exactly so: ${/spec: \{.*\}/.exec(right)?.[0]}`)
+  const g = /setvar\("g",\s*([\d.]+)\)/.exec(right)?.[1], got = /setvar\("g",\s*([\d.]+)\)/.exec(script)?.[1]
+  if (g !== undefined && Math.abs(Number(got ?? 9.81) - Number(g)) > 0.02 * Number(g) + 1e-9) out.push(`Set gravity in the box with sys.setvar("g", ${g}); so that it is drawn to scale.`)
+  // Lists inside a string (a block diagram, a set of processes) are data, not style.
+  for (const m of right.matchAll(/\b(?:blocks|procs|refs|minterms|address): "([^"]+)"/g)) if (!script.includes(m[1])) out.push(`The step lab must have exactly this: "${m[1]}".`)
+  return out.slice(0, 5)
+}

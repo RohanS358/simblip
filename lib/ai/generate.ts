@@ -23,7 +23,7 @@
 // The common case pays nothing for safety, and only a genuine failure costs a
 // round. See lib/ai/simscript-lint.ts for what "verify" covers.
 
-import { hangFromHinge } from '@/lib/scene/fit-box'
+import { hangFromHinge, unboxCircuit } from '@/lib/scene/fit-box'
 import { lintSimScript } from './simscript-lint'
 import { autofixSimScript } from './simscript-fix'
 import { fewShotMessages } from './few-shot'
@@ -366,7 +366,7 @@ export async function generateSimScript(
     // fixes those from the registries for free. Only what survives that is
     // worth ~2.2s of GPU. Both passes are microseconds, and the fix pass runs
     // only on a failure, so a clean generation pays nothing for any of it.
-    let result = lintSimScript(hangFromHinge(raw))
+    let result = lintSimScript(unboxCircuit(hangFromHinge(raw)))
     if (!result.ok) {
       const fixed = autofixSimScript(result.cleaned)
       if (fixed.notes.length > 0) {
