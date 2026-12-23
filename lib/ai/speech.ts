@@ -3,6 +3,8 @@
 // Speech to text in the BROWSER: record from the microphone, then transcribe with Whisper in a worker
 // (lib/ai/speech.worker.ts). Students have no server to send audio to, so everything stays on their device.
 
+import { Ear, EAR_TICK_MS, openMic } from './mic'
+
 /** Whisper is trained on 16 kHz mono. */
 const RATE = 16_000
 /** A cold first run downloads ~150 MB of weights; a warm one takes a second or two. */
@@ -93,11 +95,16 @@ export const SLICE_MS = 400
  *  again and again as more is said: each pass reads the whole recording, so earlier words are corrected by later ones.
  *  The live words come from the quick model; transcribe() on the finished recording gives the careful version. */
 export async function startRecording(onPartial?: (text: string) => void, onProgress?: SpeechProgress): Promise<{ stop: () => Promise<Blob>; cancel: () => void }> {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } })
-  const rec = new MediaRecorder(stream)
+  const mic = await openMic()
+  const rec = new MediaRecorder(mic.stream)
   const chunks: Blob[] = []
   rec.ondataavailable = (e) => e.data.size && chunks.push(e.data)
-  const release = () => stream.getTracks().forEach((t) => t.stop())
+  // Nothing is written down before there is a voice: from noise alone the model makes words up. Only the live words wait for
+  // this; the finished recording is always read, so a voice too quiet to be noticed is not lost.
+  const ear = new Ear()
+  let spoken = false
+  const listening = setInterval(() => { ear.hear(mic.level()); spoken ||= ear.loudFor >= 200 }, EAR_TICK_MS)
+  const release = () => (clearInterval(listening), mic.close())
   const ended = new Promise<Blob>((resolve) => {
     rec.onstop = () => (release(), resolve(new Blob(chunks, { type: rec.mimeType })))
   })
@@ -105,7 +112,7 @@ export async function startRecording(onPartial?: (text: string) => void, onProgr
   if (onPartial) void (async () => {
     let read = 0
     while (rec.state === 'recording') {
-      if (chunks.length === read) { await new Promise((r) => setTimeout(r, 100)); continue }
+      if (!spoken || chunks.length === read) { await new Promise((r) => setTimeout(r, 100)); continue }
       read = chunks.length
       const text = await transcribe(new Blob(chunks, { type: rec.mimeType }), onProgress, true).catch(() => '')
       if (text && rec.state === 'recording') onPartial(text)

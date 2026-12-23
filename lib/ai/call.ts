@@ -5,6 +5,7 @@
 // and it listens. Everything runs in the browser (Whisper + Kokoro in workers); no audio leaves the device.
 
 import { create } from 'zustand'
+import { Ear, EAR_TICK_MS as TICK_MS, openMic, type Mic } from './mic'
 import { MAX_RECORD_MS, prepareSpeech, SLICE_MS, transcribe } from './speech'
 import { prepareVoice, say, stopSpeaking, unlockAudio, upNext } from '@/lib/tts/say'
 import { speakable } from '@/lib/tts/speakable'
@@ -28,36 +29,10 @@ const S = () => useCall.getState()
 const END_SILENCE_MS = 800
 /** Loud-enough sound for this long counts as speech (filters clicks and coughs). */
 const SPEECH_MS = 200
-/** While the assistant speaks, cutting in takes a louder and longer sound: echo cancellation leaves residue. */
+/** While the assistant speaks, cutting in takes a longer (and louder, see Ear) sound: echo cancellation leaves residue. */
 const BARGE_MS = 300
-const BARGE_LEVEL = 0.03
-const MIN_LEVEL = 0.012
 /** Speech is noticed only once some of it has been heard; what was recorded just before that belongs to it too. */
 const LEAD_MS = 1200
-/** The room's noise is the quietest moment of the last two seconds: speech always has gaps, a fan has none. */
-const FLOOR_TICKS = 40
-const TICK_MS = 50
-
-/** Is someone speaking? Fed one loudness reading per tick. Pure, exported for the test. */
-export class Ear {
-  loudFor = 0
-  quietFor = 0
-  private recent: number[] = []
-  hear(v: number, overAssistant = false) {
-    this.recent.push(v)
-    if (this.recent.length > FLOOR_TICKS) this.recent.shift()
-    const floor = Math.min(...this.recent)
-    if (v > (overAssistant ? Math.max(BARGE_LEVEL, floor * 2.5) : Math.max(MIN_LEVEL, floor * 2))) {
-      this.loudFor += TICK_MS
-      this.quietFor = 0
-    } else {
-      // Counted down, not cleared: words have gaps, and no sentence is 300 ms of unbroken sound.
-      this.loudFor = Math.max(0, this.loudFor - TICK_MS)
-      this.quietFor += TICK_MS
-    }
-  }
-  reset() { this.loudFor = this.quietFor = 0 }
-}
 
 /** Split streamed text into finished sentences + the unfinished rest. Pure, exported for the test. */
 export function takeSentences(text: string): { done: string[]; rest: string } {
@@ -84,8 +59,7 @@ export function forSpeech(line: string): string {
     .trim()
 }
 
-let stream: MediaStream | null = null
-let analyser: AnalyserNode | null = null
+let mic: Mic | null = null
 let rec: MediaRecorder | null = null
 let chunks: Blob[] = []
 let timer: ReturnType<typeof setInterval> | null = null
@@ -101,24 +75,15 @@ let skipMs = 0
 let hearing = false
 let read = 0
 
-function level(): number {
-  if (!analyser) return 0
-  const buf = new Float32Array(analyser.fftSize)
-  analyser.getFloatTimeDomainData(buf)
-  let sum = 0
-  for (const v of buf) sum += v * v
-  return Math.sqrt(sum / buf.length)
-}
-
 function record() {
-  if (!stream) return
+  if (!mic) return
   // Never two recorders at once: a barge-in starts afresh while the one opened during "thinking" is still running.
   if (rec && rec.state === 'recording') (rec.ondataavailable = null), rec.stop()
   chunks = []
   read = 0
   skipMs = 0
   recordedAt = performance.now()
-  rec = new MediaRecorder(stream)
+  rec = new MediaRecorder(mic.stream)
   rec.ondataavailable = (e) => e.data.size && chunks.push(e.data)
   rec.start(SLICE_MS)
 }
@@ -257,8 +222,8 @@ async function drain(isFinished: () => boolean) {
 
 function tick() {
   const p = S().phase
-  if (p === 'off' || p === 'transcribing') return
-  ear.hear(level(), p === 'thinking' || p === 'speaking')
+  if (!mic || p === 'off' || p === 'transcribing') return
+  ear.hear(mic.level(), p === 'thinking' || p === 'speaking')
   // Only SPEAKING can be interrupted: a cough while it thinks must not cancel the answer it is about to give.
   if (p === 'speaking' && ear.loudFor >= BARGE_MS) return bargeIn()
   if (p === 'listening' && ear.loudFor >= SPEECH_MS) startTurn()
@@ -275,11 +240,8 @@ function tick() {
 export async function startCall(d: { send: (text: string) => void; abort: () => void }) {
   if (S().phase !== 'off') return
   deps = d
-  const ctx = unlockAudio()
-  stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
-  analyser = ctx.createAnalyser()
-  analyser.fftSize = 1024
-  ctx.createMediaStreamSource(stream).connect(analyser)
+  unlockAudio()
+  mic = await openMic()
   ear = new Ear()
   void prepareSpeech('live').then(prepareVoice)
   listen()
@@ -294,9 +256,8 @@ export function endCall() {
   unsub = null
   queue = []
   void stopRecording()
-  stream?.getTracks().forEach((t) => t.stop())
-  stream = null
-  analyser = null
+  mic?.close()
+  mic = null
   deps = null
   S().set({ phase: 'off', caption: '', loading: 0 })
 }
