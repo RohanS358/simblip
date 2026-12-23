@@ -9,6 +9,9 @@
 // The download is always an explicit button with its size on it. A model is
 // 0.4–1.1 GB; nothing here (or in the engine) starts one as a side effect.
 
+import { useCall } from '@/lib/ai/call'
+import { useAiChat } from '@/lib/store/ai-chat'
+import { useDocStore } from '@/lib/store/document'
 import { useEffect, useState } from 'react'
 import { Check, Cpu, Download, Loader2, Server, Trash2, X, Zap } from 'lucide-react'
 import { toast } from 'sonner'
@@ -47,9 +50,9 @@ export async function downloadModel(tier: Tier) {
 
 export const cancelDownload = () => downloading?.abort()
 
-// Dev only: lets scripts/ai-e2e.mjs pick a tier without clicking through menus.
+// Dev only: lets scripts/ai-e2e.mjs pick a tier without clicking through menus, and scripts/ai-situations-watch.mjs set up a page.
 if (typeof window !== 'undefined' && process.env.NODE_ENV !== 'production') {
-  ;(window as unknown as { __ai: unknown }).__ai = { downloadModel, useEngine, useEnginePrefs, localEngine, runTool, activeContext }
+  ;(window as unknown as { __ai: unknown }).__ai = { downloadModel, useEngine, useEnginePrefs, localEngine, runTool, activeContext, useAiChat, useDocStore, useCall }
 }
 
 /** Probe once per page load. Cheap — see LocalEngine.probe. */

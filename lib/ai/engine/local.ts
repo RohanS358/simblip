@@ -146,7 +146,7 @@ export class LocalEngine {
     const m = MODELS[tier]
     try {
       if (this.loaded && this.loaded !== tier) await this.release()
-      const w = await this.instance()
+      let w = await this.instance()
       const wasCached = (await this.refreshCached()).includes(tier)
       if (!wasCached && !allowDownload) {
         throw new GeneratorUnavailableError(`The ${m.label} on-device model is not downloaded (${m.sizeMB} MB). Download it in the assistant, or switch to the server.`)
@@ -181,7 +181,9 @@ export class LocalEngine {
         await w.loadModelFromUrl(modelUrl(m), { ...tuned, flash_attn: true, cache_type_k: 'q8_0', cache_type_v: 'q8_0' })
       } catch (e) {
         if (signal?.aborted) throw e
-        // Some backends (older GPUs) lack quantised-KV kernels: retry plain.
+        // Some backends (older GPUs) lack quantised-KV kernels: retry plain. On a fresh engine: one that failed part-way refuses
+        // to start again ("Module is already initialized"), which hid the first error and made this retry useless.
+        w = await this.renew()
         await w.loadModelFromUrl(modelUrl(m), tuned)
       }
       this.loaded = tier
@@ -198,6 +200,8 @@ export class LocalEngine {
       })
     } catch (e) {
       this.loaded = null
+      // Never keep an engine whose load failed: every later question would fail with it until the page was reloaded.
+      await this.discard()
       const aborted = signal?.aborted
       // Not downloaded is a state to act on, not a fault to report.
       const missing = e instanceof GeneratorUnavailableError
@@ -210,6 +214,17 @@ export class LocalEngine {
       if (missing) throw e
       throw new GeneratorUnavailableError(`Could not load the on-device model: ${e instanceof Error ? e.message : String(e)}`)
     }
+  }
+
+  private async discard() {
+    const w = this.w
+    this.w = null
+    await w?.exit().catch(() => {})
+  }
+
+  private async renew() {
+    await this.discard()
+    return this.instance()
   }
 
   private touch() {

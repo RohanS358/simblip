@@ -17,7 +17,7 @@ import { useDocStore } from '@/lib/store/document'
 import { componentById, createGeometry } from '@/lib/scene/factory'
 import { uid } from '@/lib/scene/types'
 import { verifyPlan, ADDABLE_GEOMETRY, type EditPlan } from '@/lib/ai/edit-ops'
-import type { GeometryKind } from '@/lib/scene/types'
+import type { GeometryKind, SceneObject } from '@/lib/scene/types'
 import { findSystem, systemVarsOf } from '@/lib/formula/system-scope'
 
 const GEOMETRY_KINDS = new Set<string>(ADDABLE_GEOMETRY)
@@ -27,6 +27,16 @@ export interface ApplyResult {
   /** How many ops actually ran. */
   applied: number
   errors: string[]
+}
+
+/** A note has five paper colours; a line, wire or part is its outline; writing is its ink; anything else is filled. */
+function withColour(o: SceneObject | undefined, color: string): Record<string, unknown> {
+  const m = { ...(o?.metadata ?? {}) }
+  const kind = o?.geometry.kind
+  if (kind === 'note') return { ...m, color: /red|pink|rose/i.test(color) ? 'rose' : /green|mint/i.test(color) ? 'mint' : /blue|cyan/i.test(color) ? 'blue' : /purple|violet/i.test(color) ? 'violet' : 'amber' }
+  if (kind === 'text') return { ...m, textColor: color }
+  if (kind === 'line' || kind === 'symbol') return { ...m, strokeColor: color }
+  return { ...m, fillColor: color }
 }
 
 export function applyPlan(pageId: string, plan: EditPlan): ApplyResult {
@@ -86,6 +96,7 @@ export function applyPlan(pageId: string, plan: EditPlan): ApplyResult {
               ...(op.size ? { size: op.size } : {}),
               ...(op.rotation !== undefined ? { rotation: op.rotation } : {}),
               ...(op.name ? { name: op.name } : {}),
+              ...(op.color ? { metadata: withColour(doc.objects[op.id], op.color) } : {}),
             },
             { history: false }
           )
@@ -99,7 +110,9 @@ export function applyPlan(pageId: string, plan: EditPlan): ApplyResult {
           // param's own kind so "5" lands as an expression on a mass and as
           // literal text on a note.
           const param = useDocStore.getState().pages[pageId]?.objects[op.id]?.parameters[op.name]
-          if (param?.kind === 'number') store.setParam(pageId, op.id, op.name, op.value)
+          const behaviour = param ? undefined : useDocStore.getState().pages[pageId]?.objects[op.id]?.behaviors.find((b) => op.name in b.params)
+          if (behaviour) store.setBehaviorParam(pageId, op.id, behaviour.id, op.name, op.value)
+          else if (param?.kind === 'number') store.setParam(pageId, op.id, op.name, op.value)
           else store.setStringParam(pageId, op.id, op.name, op.value)
           break
         }

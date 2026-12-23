@@ -71,6 +71,8 @@ export const editOpSchema = z.discriminatedUnion('op', [
     size: z.object({ w: z.number(), h: z.number() }).optional(),
     rotation: z.number().optional(),
     name: z.string().optional(),
+    /** A CSS colour. How it lands depends on the object: see applyPlan. */
+    color: z.string().regex(/^#?[\w(),.% -]{2,40}$/, 'not a colour').optional(),
   }),
   z.object({ op: z.literal('remove'), ids: z.array(z.string()).min(1) }),
   z.object({
@@ -185,8 +187,10 @@ export function verifyPlan(raw: unknown, doc: PageDoc | undefined): VerifyResult
         // Only check parameters of objects that already exist: one added in
         // this same batch has no parameters until the factory runs.
         const obj = doc.objects[op.id]
-        if (obj && !(op.name in obj.parameters)) {
-          const available = Object.keys(obj.parameters).slice(0, 6).join(', ')
+        // A mass's mass and a spring's stiffness are settings of its BEHAVIOUR, not of the object.
+        const settings = obj ? [...Object.keys(obj.parameters), ...(obj.behaviors ?? []).flatMap((b) => Object.keys(b.params ?? {}))] : []
+        if (obj && !settings.includes(op.name)) {
+          const available = settings.slice(0, 6).join(', ')
           errors.push(
             `${at}: "${obj.geometry.kind}" has no parameter "${op.name}"${available ? ` (has: ${available})` : ''}`
           )
@@ -243,6 +247,7 @@ export function describePlan(plan: EditPlan, doc: PageDoc | undefined): string[]
         if (op.size) bits.push('resize')
         if (op.rotation !== undefined) bits.push('rotate')
         if (op.name) bits.push(`rename to "${op.name}"`)
+        if (op.color) bits.push(`colour ${op.color}`)
         return `${bits.join(', ') || 'Update'} ${nameOf(op.id)}`
       }
       case 'remove':

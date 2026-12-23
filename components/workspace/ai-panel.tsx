@@ -46,7 +46,10 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { MicButton, type Dictation } from './mic-button'
-import { finishTurn, useCall } from '@/lib/ai/call'
+import { ON_PAGE, finishTurn, useCall } from '@/lib/ai/call'
+import { stop as stopSimulation } from '@/lib/physics/world'
+import { paceScene, playScene, type Pace } from '@/lib/scene/pace'
+import { demoFor } from '@/lib/ai/demos'
 import { CallButton, CallStatus } from './call-bar'
 import { ChatContainerContent, ChatContainerFollow, ChatContainerRoot } from '@/components/ui/chat-container'
 import { Message, MessageContent } from '@/components/ui/message'
@@ -355,6 +358,55 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
     [pageId, patchTurn, pageKind]
   )
 
+  /** In a call nobody presses Add or Play: the simulation goes onto the page and starts. It takes the place of the one this
+   *  call showed before, so ten questions do not leave ten scenes on top of each other (each step can be undone). */
+  const callScene = useRef<string[]>([])
+  const callPace = useRef<Pace | null>(null)
+  const showInCall = useCallback(
+    async (script: string, look: string, turnId: string) => {
+      const store = useDocStore.getState
+      const clear = () => {
+        stopSimulation()
+        const old = callScene.current.filter((id) => pageId && store().pages[pageId]?.objects[id])
+        if (pageId && old.length) store().removeObjects(pageId, old)
+        callScene.current = []
+      }
+      const put = (s: string) => {
+        clear()
+        const before = new Set(Object.keys(store().pages[pageId!]?.objects ?? {}))
+        const spot = placeAnswerAndScene(null, true, viewportBounds(pageId!)).scene
+        if (!spot || !runScript(s, turnId, spot)) return false
+        callScene.current = Object.keys(store().pages[pageId!]?.objects ?? {}).filter((id) => !before.has(id))
+        return !verifyScene(Object.values(store().pages[pageId!]?.objects ?? {}), callScene.current).issues.some((x) => x.level === 'error')
+      }
+      const turn = () => useAiChat.getState().turns.find((t) => t.id === turnId)
+      let shown = script, said = look
+      let works = Boolean(pageId) && put(script)
+      if (pageId && !works) {
+        // It reads well and does not hold together (a spring tied to nothing): the ready-made one of the same topic instead.
+        const spare = demoFor(turn()?.prompt ?? '')
+        works = Boolean(spare && put(spare.script))
+        if (spare && works) (shown = spare.script), (said = spare.look)
+        else clear()
+      }
+      const pace = works ? await paceScene(pageId!, callScene.current) : null
+      const slow = pace?.slow
+      callPace.current = pace
+      if (works && useCall.getState().phase !== 'off') playScene(pageId!, callScene.current, pace)
+      // Written in the chat, which is what the call reads out.
+      const line = works && said ? `${ON_PAGE}${slow ? `in slow motion, ${said[0].toLowerCase()}${said.slice(1)}` : said}` : ''
+      patchTurn(turnId, { script: works ? shown : '', message: '', sceneComing: false, ...(line ? { answer: [turn()?.answer, line].filter(Boolean).join('\n\n') } : {}) })
+    },
+    [pageId, runScript, patchTurn]
+  )
+  useEffect(() => { if (!onCall) callScene.current = [] }, [onCall])
+  const replayRef = useRef(() => {})
+  replayRef.current = () => {
+    if (!pageId || !callScene.current.length) return
+    stopSimulation()
+    playScene(pageId, callScene.current, callPace.current)
+  }
+
   /** Build a real .pptx-kind page from an answer's blocks — the SAME
    *  SceneObject[]-per-slide shape AddPageDialog's own presentation
    *  templates use (lib/ai/slides.ts blocksToSlides -> addDocSheet +
@@ -487,6 +539,9 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
         status: 'streaming',
         ...(sent.length > 0 ? { attachments: sent } : {}),
       })
+      // A simulation still being written for the last answer gives way: the next question in a call must not queue behind it.
+      const inCall = useCall.getState().phase !== 'off'
+      if (inCall) abortRef.current?.abort()
       const controller = new AbortController()
       abortRef.current = controller
 
@@ -543,7 +598,10 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
             patchTurn(turnId, { toolSteps: [...steps] })
           } else if (ev.event === 'scene') {
             // The simulation for an answer already shown.
-            patchTurn(turnId, { script: ev.data.script ?? '', message: ev.data.message })
+            const { script, look, message } = ev.data
+            if (inCall && script) void showInCall(script, look ?? '', turnId)
+            else patchTurn(turnId, { script: script ?? '', message: look ? `${message} ${look}` : message, sceneComing: false })
+            if (inCall) return
             if (auto && ev.data.script && pageId) {
               const spot = placeAnswerAndScene(null, true, viewportBounds(pageId)).scene
               if (spot) runScript(ev.data.script, turnId, spot)
@@ -556,7 +614,9 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
               // A plan is a PROPOSAL. It is verified but not applied — the user
               // confirms it below, and applying re-verifies against the page as
               // it is at that moment.
-              patchTurn(turnId, { editPlan: data.editPlan, message: data.message, status: 'ok' })
+              // In a call there is no hand on the mouse: the change is made and said aloud, and one Undo takes it back.
+              const made = inCall && pageId ? applyPlan(pageId, data.editPlan as EditPlan).ok : false
+              patchTurn(turnId, { editPlan: data.editPlan, message: inCall && !made ? 'That no longer fits what is on the page.' : data.message, status: 'ok', ...(made ? { editApplied: true } : {}) })
             } else if (data.toolSteps) {
               // The assistant ACTED (ran, measured, opened). The tool chips are
               // the record; the message is its plain-language reply.
@@ -569,9 +629,12 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
                 answer: data.answer,
                 blocks: data.blocks,
                 message: data.message,
+                sceneComing: data.sceneComing,
                 status: 'ok',
               })
-              if (auto && data.script && pageId) {
+              if (inCall) {
+                if (data.script) void showInCall(data.script, data.look ?? '', turnId)
+              } else if (auto && data.script && pageId) {
                 // Same clamped placement as the Add button. This used to pass
                 // viewportCenter directly, which puts the scene's TOP-LEFT at
                 // the centre — so it always hung off the bottom-right, and off
@@ -608,7 +671,7 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
         }
       }
     },
-    [busy, addTurn, patchTurn, pageId, auto, model, runScript, attachments, useContext, teacher]
+    [busy, addTurn, patchTurn, pageId, auto, model, runScript, showInCall, attachments, useContext, teacher]
   )
 
   // The call holds on to a send function for its whole length; this keeps it pointed at the current one.
@@ -969,7 +1032,7 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
               onPartial={(t) => setInput(withTyped(t))}
               onText={(t) => setInput(withTyped(t))}
             />
-            <CallButton send={(t) => void sendRef.current(t)} abort={() => abortRef.current?.abort()} />
+            <CallButton send={(t) => void sendRef.current(t)} abort={() => abortRef.current?.abort()} replay={() => replayRef.current()} />
             <PromptInputAction tooltip={busy ? 'Stop' : 'Send'}>
               <Button
                 size="icon-sm"

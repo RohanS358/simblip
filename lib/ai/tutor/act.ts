@@ -18,6 +18,8 @@ export interface Chatter {
 }
 
 const MAX_ROUNDS = 4
+/** Long enough for a started simulation to have something to read. */
+const RUN_BEFORE_READING_MS = 800
 
 export const AGENT_SYSTEM = `You are the SIMBLIP assistant. You operate the user's notebook with tools.
 - Call a tool whenever you need a number or must do something. Use ids exactly as they appear on the page; never invent an id or a value.
@@ -128,7 +130,7 @@ export function makeAct({ engine, ctx, emit, signal }: ActDeps) {
         onToken: (c) => emit({ event: 'token', data: c }),
       })
       if (reply.toolCalls.length === 0) {
-        return { message: reply.content || steps.at(-1)?.summary || 'Done.', toolSteps: steps }
+        return { message: reply.content || steps.at(-1)?.summary || 'I could not work that out from the page. Try naming the object, for example \u201chow fast is the ball?\u201d.', toolSteps: steps }
       }
       messages.push({
         role: 'assistant',
@@ -148,7 +150,17 @@ export function makeAct({ engine, ctx, emit, signal }: ActDeps) {
           steps.push(s)
           emit({ event: 'tool', data: s })
         }
-        messages.push({ role: 'tool', tool_call_id: call.id, content: res.summary })
+        // "How fast is it moving?" with nothing running: run it for a moment and read again, rather than tell the student to.
+        let told = res
+        if (call.name === 'scene.measure' && allowed && args !== undefined && !res.ok && /no samples/i.test(res.summary) && plan.tools.includes('scene.run')) {
+          if ((await step('scene.run', {})).ok) {
+            await new Promise((r) => setTimeout(r, RUN_BEFORE_READING_MS))
+            told = await step(call.name, args)
+            const channels = /Available: ([^,\s]+)/.exec(told.summary)
+            if (!told.ok && channels) told = await step(call.name, { ...(args as object), channel: channels[1] })
+          }
+        }
+        messages.push({ role: 'tool', tool_call_id: call.id, content: told.summary })
       }
     }
     return { message: steps.at(-1)?.summary ?? 'I could not finish that.', toolSteps: steps }

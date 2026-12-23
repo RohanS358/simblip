@@ -24,7 +24,10 @@ export function unlockAudio(): AudioContext {
   return ctx
 }
 
-async function synthInBrowser(text: string, onLoad?: (p: number) => void): Promise<{ samples: Float32Array; rate: number }> {
+/** Hears how much of the voice has been downloaded (0–1), whichever line happened to start the download. */
+let onLoad: ((p: number) => void) | undefined
+
+async function synthInBrowser(text: string): Promise<{ samples: Float32Array; rate: number }> {
   worker ??= new Worker(new URL('./browser-voice.worker.ts', import.meta.url), { type: 'module' })
   const w = worker
   const id = ++seq
@@ -43,10 +46,27 @@ async function synthInBrowser(text: string, onLoad?: (p: number) => void): Promi
   })
 }
 
-/** Load the voice before the first line is due (a call has started). Nothing to do when a speech server answers. */
-export async function prepareVoice(): Promise<void> {
-  if (!(await neuralAvailable())) await synthInBrowser('').catch(() => {})
+let ready: Promise<boolean> | null = null
+/** Load the voice before the first line is due (a call has started); true once it can speak. A failed download is tried again
+ *  the next time this is asked. Nothing to do when a speech server answers. */
+export function prepareVoice(progress?: (p: number) => void): Promise<boolean> {
+  if (progress) onLoad = progress
+  return (ready ??= (async () => {
+    try {
+      if (!(await neuralAvailable())) await synthInBrowser('')
+      return true
+    } catch {
+      ready = null
+      return false
+    } finally {
+      onLoad?.(1)
+    }
+  })())
 }
+
+/** Can the voice speak within `ms`? It is a big download the first time, and a conversation cannot wait minutes for it. */
+export const voiceWithin = (ms: number): Promise<boolean> =>
+  Promise.race([prepareVoice(), new Promise<boolean>((r) => setTimeout(() => r(false), ms))])
 
 /** Phrases short enough to be spoken soon. On a CPU the voice takes about as long to make as to play, so a long sentence made
  *  whole is that many seconds of silence first. Cut at a comma or, failing that, before a joining word. Pure. */
@@ -72,12 +92,12 @@ const clips = new Map<string, Promise<Clip>>()
 /** Goes up when speech is stopped: whatever was on its way out must not be heard afterwards. */
 let stops = 0
 
-async function make(line: string, onLoad?: (p: number) => void): Promise<Promise<Clip>[]> {
+async function make(line: string): Promise<Promise<Clip>[]> {
   const parts = (await pickDevice()) === 'wasm' ? phrases(line) : [line]
   return parts.map((p) => {
     let c = clips.get(p)
     if (!c) {
-      clips.set(p, (c = synthInBrowser(p, onLoad)))
+      clips.set(p, (c = synthInBrowser(p)))
       c.catch(() => clips.delete(p))
     }
     return c
@@ -110,8 +130,8 @@ function play(samples: Float32Array, rate: number): Promise<void> {
   })
 }
 
-/** Speak a line; `onLoad` reports the one-time voice download (0–1), `onStart` the moment there is sound to hear. */
-export async function say(text: string, onLoad?: (p: number) => void, onStart?: () => void): Promise<void> {
+/** Speak a line; `onStart` is the moment there is sound to hear. */
+export async function say(text: string, onStart?: () => void): Promise<void> {
   const line = speakable(text)
   if (!line) return
   const at = stops
@@ -125,7 +145,7 @@ export async function say(text: string, onLoad?: (p: number) => void, onStart?: 
       // server voice failed mid-call: fall through to the browser voice
     }
   }
-  for (const clip of await make(line, onLoad)) {
+  for (const clip of await make(line)) {
     const { samples, rate } = await clip
     if (stops !== at) return
     begin()

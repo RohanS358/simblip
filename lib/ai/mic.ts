@@ -11,6 +11,8 @@ const MIN_LEVEL = 0.012
 const BARGE_LEVEL = 0.03
 /** The room's noise is the quietest moment of the last two seconds: speech always has gaps, a fan has none. */
 const FLOOR_TICKS = 40
+/** Longer than the gaps within a sentence, shorter than the pause before one. */
+const WORD_GAP_MS = 600
 /** GTCRN runs at this rate only. */
 const RATE = 48_000
 
@@ -18,11 +20,17 @@ const RATE = 48_000
 export class Ear {
   loudFor = 0
   quietFor = 0
+  /** How long ago the voice now heard began, gaps between words included; 0 when nobody is speaking. Counted from the first
+   *  faint sound, so it reaches back before the moment speech was certain. */
+  voiceFor = 0
+  private hush = 0
   private recent: number[] = []
   hear(v: number, overAssistant = false) {
     this.recent.push(v)
     if (this.recent.length > FLOOR_TICKS) this.recent.shift()
     const floor = Math.min(...this.recent)
+    this.hush = v > Math.max(MIN_LEVEL * 0.7, floor * 1.7) ? 0 : this.hush + TICK_MS
+    this.voiceFor = this.hush >= WORD_GAP_MS || (this.hush && !this.voiceFor) ? 0 : this.voiceFor + TICK_MS
     if (v > (overAssistant ? Math.max(BARGE_LEVEL, floor * 2.5) : Math.max(MIN_LEVEL, floor * 2))) {
       this.loudFor += TICK_MS
       this.quietFor = 0

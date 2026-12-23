@@ -348,3 +348,10 @@ export function compileExpr(expr: string, fallback = 0): (scope: Scope) => numbe
     return () => last
   }
 }
+
+/** An expression as LaTeX. `shown` gives what to print for a name (its value, for the substitution step); others print as symbols. */
+export function exprTex(expr: string, symbol: (name: string) => string, shown?: Record<string, string>): string {
+  const handler = (node: MathNode): string | undefined => (node.type === 'SymbolNode' ? shown?.[(node as SymbolNode).name] ?? symbol((node as SymbolNode).name) : undefined)
+  const tex = parse(expr).toTex({ parenthesis: 'auto', implicit: 'hide', handler } as object)
+  return tex.replace(/\\cdot\s*(?=(.)?)/g, (_m, next: string) => (shown || /\d/.test(next ?? '') ? '\\times ' : '\\,')).replace(/~/g, ' ')
+}

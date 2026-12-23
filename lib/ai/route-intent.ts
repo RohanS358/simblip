@@ -25,17 +25,21 @@ export type Intent = 'simulate' | 'explain' | 'both' | 'edit'
  *  conservative: with no context, nothing routes to edit and every existing
  *  behaviour is unchanged. */
 const EDIT_RE = new RegExp(
-  [
+  '\\b(?:' + [
     // direct mutation verbs
     'change|edit|modify|update|adjust|tweak|fix|correct|replace|rename',
     'move|shift|align|resize|rotate|scale|reposition|centre|center',
     'delete|remove|get rid of|clear',
-    'recolou?r|colou?r it|make it|set the|set its|increase|decrease|double|halve',
+    'recolou?r|colou?r it|make it|set the|set its|increase|decrease|reduce|double|halve',
+    // "make the mass heavier", "make both springs longer": the thing is here, one of its qualities is to change.
+    'make (?:the|its|my|both|all|this|that|these|those)\\b[^.;!?]*\\b(?:heavier|lighter|bigger|smaller|larger|longer|shorter|faster|slower|taller|wider|thinner|thicker|stronger|weaker|higher|lower|stiffer|softer|brighter|darker|red|blue|green|yellow|orange|purple|black|white|gr[ae]y)',
     // Writing INTO something that already exists. This is the case the verb
     // list missed: "write the definition of IRR in this textbox" is not a
     // request for a new note, it is a request to fill the one selected — and
     // it routed to simulate, which created a second note beside it.
-    '\\b(?:write|put|add|insert|type|fill|enter|paste)\\b[^.]*\\b(?:in|into|inside|on|to)\\b\\s+(?:this|that|the|it|here)',
+    // …into something on the PAGE: "write a short note on the photoelectric effect" names a topic, not a place.
+    '(?:write|put|add|insert|type|fill|enter|paste)\\b[^.]*\\b(?:in|into|inside|on|to)\\b\\s+(?:this|that|it|here|the (?:page|slide|note|text ?box|box|label|card|table|graph|board|selected))\\b',
+    'set\\s+\\w+(?:\\s+\\w+){0,3}\\s+(?:to|at|as|=)\\s',
     '\\bfill (?:this|that|it|them)\\b|\\bfill in\\b',
     // referring to what is already there. The noun list was too short: a
     // user says textbox/box/label/card for the same thing the code calls a
@@ -47,7 +51,7 @@ const EDIT_RE = new RegExp(
     '\\b(?:system|box|region)\\b[^;!?]*\\b(?:gravity|drag|air resistance|variables?|time ?scale|slow[- ]?motion)\\b',
     '\\b(?:gravity|drag|air resistance|variables?|time ?scale)\\b[^;!?]*\\b(?:in|inside|of|for|on)\\b[^;!?]*\\b(?:system|box|region)\\b',
     '\\bthese\\b|\\bthe selected\\b|\\bselection\\b|\\bselected (?:one|object|item)s?\\b',
-  ].join('|'),
+  ].join('|') + ')',
   'i'
 )
 
@@ -91,8 +95,26 @@ const SCENE_RE =
 const REFERS_TO_EXISTING_RE =
   /\b(?:their|these|those|them|this one|it)\b|\bthe selected\b|\bselection\b|\balready\b|\bcurrent\b/i
 
+/** Something said before the request itself: "ok, can you please …". */
+const LEAD_IN = String.raw`^\s*(?:(?:ok(?:ay)?|so|and|but|now|then|also|hey|hi|please|pls|sir|just|(?:can|could|would|will) you|i want you to|i need you to|help me(?: to)?|tell me|let me know)[\s,]+)*`
+
+/** Asks for an ANSWER: a question, or a coursework problem stated in full ("A 2 kg block is pushed … find its acceleration").
+ *  Words like "change", "increase", "current" and "this graph" are what such questions are ABOUT. Matching them anywhere sent
+ *  "how does pressure change with temperature?" to the edit lane, which offered to alter the student's page. */
+const ASKS_RE = new RegExp(
+  LEAD_IN + String.raw`(?:what|what's|whats|why|how(?!\s+about)|when|where|which|who|whose|is|are|was|were|does|do|did|has|have|should|explain|describe|calculate|compute|find|determine|evaluate|estimate|solve|derive|prove|define|state|show that|compare|discuss|differentiate|distinguish|check|verify)\b`,
+  'i'
+)
+const PROBLEM_RE = /^\s*(?:an?|the|one|two|three|four|five|if|when|given|consider|suppose|assume|for|in)\b[\s\S]*\b(?:find|calculate|determine|compute|evaluate|what|how|derive|obtain)\b/i
+export const asksForAnswer = (p: string): boolean => ASKS_RE.test(p) || PROBLEM_RE.test(p)
+
+/** …unless it goes on to order a change ("why are they so close? move them apart"), or says where to write the answer. */
+const THEN_CHANGE_RE = /[.,;?!]\s*(?:please\s+|then\s+|and\s+|so\s+)*(?:change|fix|correct|replace|rename|move|align|resize|rotate|delete|remove|set|increase|decrease|make (?:it|them|the))\b/i
+const WRITE_INTO_RE = /\b(?:write|put|insert|type|fill|enter|paste)\b[^.]*\b(?:in|into|inside|on|to)\b\s+(?:this|that|it|here|the (?:page|slide|note|text ?box|box|label|card|table|graph|board|selected))\b|\bfill (?:this|that|it|them|in)\b/i
+
 export function wantsEdit(prompt: string, hasContext: boolean, selected = false): boolean {
   if (!hasContext) return false
+  if (asksForAnswer(prompt) && !THEN_CHANGE_RE.test(prompt) && !WRITE_INTO_RE.test(prompt) && !(selected && AUTHOR_RE.test(prompt))) return false
 
   const editish = EDIT_RE.test(prompt)
   // A scene word only wins when the prompt is NOT plainly about existing
@@ -116,7 +138,7 @@ const EXPLAIN_RE = new RegExp(
     // derivation / proof verbs
     'derive|derivation|prove|proof|show that|obtain the expression|starting from',
     // calculation verbs
-    'calculate|compute|determine|find the|evaluate|convert|simplify|verify',
+    'calculate|compute|determine|find|evaluate|convert|simplify|verify|solve',
     // exposition verbs
     'explain|describe|state and|differentiate between|compare|distinguish',
     'define|discuss|what is|why does|how does',
@@ -126,7 +148,8 @@ const EXPLAIN_RE = new RegExp(
 
 /** Names something that can actually be built and run on the canvas. */
 const SIMULATE_RE = new RegExp(
-  [
+  // From the start of a word: "investigate" is not a gate, nor "research" a search.
+  '\\b(?:' + [
     // mechanics
     'pendulum|oscillat|spring|projectile|collision|bounce|bouncing|falling|free fall',
     'inclined plane|friction|damped|mass on|block|pulley|rotat',
@@ -141,7 +164,7 @@ const SIMULATE_RE = new RegExp(
     // data structures & algorithms -> the DSA Lab runs the C++ and animates it.
     // Without this clause every one of these routed to explain and the lab was
     // unreachable: even "open a DSA lab with merge sort" came back as prose.
-    'sort|sorting|search|binary tree|\\bbst\\b|\\bheap\\b|linked list|\\bstack\\b|\\bqueue\\b',
+    '\\w*sort|sorting|search|binary tree|\\bbst\\b|\\bheap\\b|linked list|\\bstack\\b|\\bqueue\\b',
     'traversal|traverse|\\bbfs\\b|\\bdfs\\b|breadth-?first|depth-?first|dijkstra|shortest path',
     'recursion|recursive|backtrack|memoi[sz]|dynamic programming|\\bdsa\\b|data structure',
     'algorithm|hash ?map|hash ?table|unordered_map|\\bmap\\b|\\bdeque\\b|priority ?queue',
@@ -162,7 +185,7 @@ const SIMULATE_RE = new RegExp(
     'block diagram|sequence diagram|\\buml\\b|feedback loop|transfer function|\\bpid\\b|state machine|flowchart',
     // explicit asks
     'simulate|simulation|animate|plot|graph|draw|build|show me',
-  ].join('|'),
+  ].join('|') + ')',
   'i'
 )
 
@@ -209,6 +232,9 @@ export function wantsSlides(prompt: string): boolean {
  *  the same trap BUILD_ONLY_RE fell into, one noun wider. */
 const WRITTEN_DELIVERABLE_RE = /\bnotes?\b|\bsummary\b|\bsummarise\b|\bsummarize\b|\breport\b|\bessay\b/i
 
+/** Made of words whichever verb asks for it: "create a quiz", "make 5 MCQs", "make a table comparing …", "create a study plan". */
+const WORDS_ONLY_RE = /\b(?:quiz(?:zes)?|mcqs?|multiple.choice|(?:practice|exam|sample|viva|short|long|important) questions?|\d+ questions?|(?:study|revision|lesson) (?:plan|schedule)|time ?table|cheat ?sheet|poem|story|paragraph|essay|assignment|lab report|(?:table|chart|list) (?:comparing|of (?:the )?differences?|showing the differences?)|compar(?:e|ison)|differences?)\b/i
+
 /** Deliverables that are written, not built. If a prompt asks for one of
  *  these it needs the explain lane no matter which verb opened it — a truth
  *  table, a state diagram or a K-map is an answer, not a canvas object. */
@@ -240,11 +266,13 @@ export function classifyIntent(prompt: string, hasContext = false, selected = fa
   // experiment" asks for a note object on the canvas. Matching the bare noun
   // would swallow the second and break the simulate lane.
   const asksForWriting = WRITTEN_DELIVERABLE_RE.test(p) && /\b(?:on|about|for|covering)\b/i.test(p)
-  const written = WRITTEN_ARTEFACT_RE.test(p) || wantsSlides(p) || asksForWriting
+  const written = WRITTEN_ARTEFACT_RE.test(p) || wantsSlides(p) || asksForWriting || WORDS_ONLY_RE.test(p)
   if (BUILD_ONLY_RE.test(p) && !written) return 'simulate'
 
-  const explains = EXPLAIN_RE.test(p) || written
-  const simulates = SIMULATE_RE.test(p)
+  const explains = EXPLAIN_RE.test(p) || written || asksForAnswer(p)
+  // Asked ABOUT what is already here ("what does this graph show?"): the answer is words, not a second graph.
+  const aboutHere = hasContext && asksForAnswer(p) && /\b(?:this|these|my|that)\s+(?:\w+\s+)?(?:graph|plot|circuit|simulation|diagram|scene|experiment|drawing|setup|wave|block|table)\b/i.test(p)
+  const simulates = SIMULATE_RE.test(p) && !aboutHere && !WORDS_ONLY_RE.test(p)
 
   if (explains && simulates) return 'both'
   if (explains) return 'explain'

@@ -812,6 +812,33 @@ const CLOSED = 1e3 // conductance of a closed switch / ammeter shunt
 const DIGITAL_HIGH_V = 5
 const DIGITAL_SOURCE_R = 20
 
+/** Parts whose own motion sets the pace: slowing the supply would only make them take minutes to start. Transistors are here for
+ *  another reason: the simple model is only right near the operating point, and a differential pair followed through its whole
+ *  swing gives impossible voltages. Until that model is better, amplifiers play as they always have. */
+const KEEPS_TIME = new Set(['dc-machine', 'electric-motor', 'induction-motor', 'clock', 'counter4', 'pressure-plate', 'bjt', 'bjt-pnp', 'mosfet', 'mosfet-pmos'])
+
+/**
+ * How much slower than life a circuit should play: 1, or less when what happens is too quick to see or to compute.
+ *
+ * Time moves in steps of 1/120 s. A 50 Hz cycle is 2.4 of those, so a series R-L-C on the mains read 3 A instead of 13 and its
+ * graph was a scribble; a 16 ms time constant was over in two. So one cycle of the fastest supply, or about one time constant,
+ * is stretched to around a second. Every reading then is right, the wave is a wave, and the time axis still tells the truth.
+ */
+export function circuitPace(c: Circuit, objects: Record<string, SceneObject>): number {
+  const val = (comp: CircuitComponent, name: string): number => { const p = objects[comp.id]?.parameters[name]; return p?.kind === 'number' && Number.isFinite(p.value) ? p.value : DEF[comp.symbol]?.[name] ?? 0 }
+  let f = 0, R = 0, C = 0, L = 0
+  for (const comp of c.comps) {
+    if (KEEPS_TIME.has(comp.symbol)) return 1
+    if (comp.symbol === 'ac-source' || comp.symbol === 'three-phase-source') f = Math.max(f, Math.abs(val(comp, 'f')))
+    else if (comp.symbol === 'resistor' || comp.symbol === 'bulb') R += val(comp, 'R')
+    else if (comp.symbol === 'capacitor') C = Math.max(C, val(comp, 'C'))
+    else if (comp.symbol === 'inductor') L = Math.max(L, val(comp, 'L'))
+  }
+  if (f > 0) return f > 2 ? 1 / f : 1
+  const slowest = Math.max(R * C, R > 0 ? L / R : 0, Math.sqrt(L * C))
+  return slowest > 0 && slowest < 0.3 ? Math.max(1e-6, slowest / 0.6) : 1
+}
+
 export function stepCircuit(
   c: Circuit,
   dt: number,

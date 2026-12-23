@@ -969,14 +969,16 @@ export function GeometryObject({ pageId, object, selected }: ObjectRendererProps
     // Otherwise, draw the exact multipoint path.
     const isElbowConnector = render === 'connector'
     const isSpecial = render && ['spring', 'damper', 'rope', 'wire', 'connector'].includes(render)
-    const bends = (object.metadata.bends as number[][] | undefined) ?? []
+    // The layout keeps a wire's route in its points; one bent by hand keeps it in `bends`. Drawn from its two ends alone, a wire
+    // took its own way: straight through the battery and the resistor, with no sign of the return.
+    const bends = (object.metadata.bends as number[][] | undefined) ?? (isWire && pts.length > 2 ? pts.slice(1, -1) : [])
     const d = hopD && isWire
       ? hopD
       : isElbowConnector
       ? isWire
         ? roundedPath(connectorPoints(a, bends, b))
         : connectorElbowPath(a[0], a[1], bends, b[0], b[1])
-      : pts.length > 2 && !isSpecial
+      : pts.length > 2 && (!isSpecial || isWire)
         ? `M ${pts[0][0]} ${pts[0][1]} ` + pts.slice(1).map(p => `L ${p[0]} ${p[1]}`).join(' ')
         : connectorPath(render, a[0], a[1], b[0], b[1])
     const OPTICS_STYLE: Record<string, { color: string; width: number }> = {
@@ -1127,7 +1129,7 @@ export function GeometryObject({ pageId, object, selected }: ObjectRendererProps
                   fontSize={11}
                   fontWeight={600}
                 >
-                  {cm} cm
+                  {cm >= 100 ? `${Math.round(cm) / 100} m` : `${cm} cm`}
                 </text>
               </g>
             )

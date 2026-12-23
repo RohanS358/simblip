@@ -17,7 +17,7 @@ const LABEL: Record<CallPhase, string> = {
   speaking: 'Speaking…',
 }
 
-export function CallButton({ send, abort }: { send: (text: string) => void; abort: () => void }) {
+export function CallButton({ send, abort, replay }: { send: (text: string) => void; abort: () => void; replay?: () => void }) {
   const phase = useCall((s) => s.phase)
   const on = phase !== 'off'
   return (
@@ -30,7 +30,7 @@ export function CallButton({ send, abort }: { send: (text: string) => void; abor
       title={on ? 'End call' : 'Talk it through — a hands-free voice call'}
       onClick={() => {
         if (on) return endCall()
-        startCall({ send, abort }).catch((e) =>
+        startCall({ send, abort, replay }).catch((e) =>
           toast.error(e instanceof DOMException && e.name === 'NotAllowedError' ? 'Microphone access was blocked. Allow it to start a call.' : 'Could not start the call: no microphone found.')
         )
       }}
@@ -44,12 +44,20 @@ export function CallButton({ send, abort }: { send: (text: string) => void; abor
 export function CallStatus() {
   const phase = useCall((s) => s.phase)
   const loading = useCall((s) => s.loading)
+  const voice = useCall((s) => s.voice)
+  const sounding = useCall((s) => s.sounding)
+  const building = useCall((s) => s.building)
   const waitingFor = useEngine(waitLabel)
   if (phase === 'off') return null
   const live = phase === 'listening' || phase === 'hearing'
-  const label = loading > 0 && loading < 1 ? `Voice… ${Math.round(loading * 100)}%` : phase === 'thinking' ? waitingFor.replace(/ (the|your) \w+/, '') : LABEL[phase]
+  const pct = (p: number) => `${Math.round(p * 100)}%`
+  const label = loading > 0 && loading < 1 ? `Mic… ${pct(loading)}`
+    // An answer shown without its sound: the voice is being made, or still downloading.
+    : phase === 'speaking' && !sounding && building ? 'Building it…'
+    : phase === 'speaking' && !sounding ? (voice > 0 ? `Voice… ${pct(voice)}` : 'Voice…')
+    : phase === 'thinking' ? waitingFor.replace(/ (the|your) \w+/, '') : LABEL[phase]
   return (
-    <span role="status" data-call-phase={phase} title={phase === 'speaking' ? 'Talk to interrupt' : label} className="flex min-w-0 items-center gap-1.5 text-ui-xs font-medium text-muted-foreground">
+    <span role="status" data-call-phase={phase} title={voice > 0 ? `Downloading the voice, once (${pct(voice)}). Keep talking: answers are written until it is ready.` : phase === 'speaking' ? 'Talk to interrupt' : label} className="flex min-w-0 items-center gap-1.5 text-ui-xs font-medium text-muted-foreground">
       {phase === 'transcribing' || phase === 'thinking'
         ? <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
         : <span className={`h-2 w-2 shrink-0 rounded-full ${live ? 'animate-pulse bg-emerald-500' : 'bg-primary'}`} />}

@@ -11,8 +11,9 @@ function load(device: 'webgpu' | 'wasm', progress: (p: number) => void) {
   loading ??= KokoroTTS.from_pretrained(MODEL, {
     device,
     dtype: device === 'webgpu' ? 'fp32' : 'q8',
-    progress_callback: (p: { status: string; progress?: number }) => {
-      if (p.status === 'progress_total' && typeof p.progress === 'number') progress(p.progress / 100)
+    progress_callback: (p: { status: string; file?: string; progress?: number }) => {
+      // The total is missing when its size lookup fails (a shaky connection); the model file is nearly all of it anyway.
+      if ((p.status === 'progress_total' || (p.status === 'progress' && p.file?.endsWith('.onnx'))) && typeof p.progress === 'number') progress(p.progress / 100)
     },
   } as never)
   loading.catch(() => (loading = null))

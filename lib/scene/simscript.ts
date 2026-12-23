@@ -1,3 +1,4 @@
+import { fitBox } from './fit-box'
 import { useDocStore } from '@/lib/store/document'
 import { terminalsOf, terminalWorld } from '@/lib/circuit/engine'
 import { uid, type Behavior, type SceneObject, type GeometryKind, type BehaviorType, num, str } from './types'
@@ -385,6 +386,22 @@ export function executeSimScript(
         metadata: { nameExplicit: !!props.name },
       }
 
+    // ── Ruler: a dimension line that reads its true length (10 px = 1 cm, see lib/scene/units.ts) ──
+    } else if (normalKind === 'ruler') {
+      const span = Number(props.length ?? props.width ?? 200)
+      obj = {
+        id,
+        name: props.name ?? 'ruler',
+        geometry: { kind: 'line', points: [[0, 0], [span, 0]] },
+        position: { x: origin.x + (props.x ?? 0), y: origin.y + (props.y ?? 0) },
+        size: { w: span, h: 2 },
+        rotation: props.rotation ?? 0,
+        z: nextZ(),
+        behaviors: [],
+        parameters: {},
+        metadata: { render: 'measurement', nameExplicit: !!props.name },
+      }
+
     // ── Mechanics component ───────────────────────────────────────────────────
     } else if (normalKind in MECHANICS_COMPONENTS) {
       const def = MECHANICS_COMPONENTS[normalKind]
@@ -417,7 +434,7 @@ export function executeSimScript(
         z: nextZ(),
         behaviors,
         parameters: {},
-        metadata: { render: def.render, nameExplicit: !!props.name },
+        metadata: { render: def.render, ...(def.render === 'field' ? { fieldKind: normalKind === 'bfield' ? 'b' : 'e' } : {}), nameExplicit: !!props.name },
       }
 
     // ── Optics component ──────────────────────────────────────────────────────
@@ -1265,6 +1282,10 @@ export function executeSimScript(
   // (an answer column, a lone formula).
   const CARD_KINDS = new Set(['formula', 'text', 'note', 'graph', 'chart', 'table', 'gridtable', 'surface3d', 'code', 'cashflow', 'truthtable', 'steplab'])
   const CONTROL_KINDS = new Set(['slider', 'button', 'trigger'])
+  // The box is made to hold its parts before anything is set beside it.
+  const fitted = fitBox(created.map((id) => store().pages[pageId]?.objects[id]).filter((o): o is SceneObject => Boolean(o)))
+  if (fitted) store().updateObject(pageId, fitted.id, { position: fitted.position, size: fitted.size }, { history: false })
+
   const unplaced = created.filter((id) => {
     const o = store().pages[pageId]?.objects?.[id]
     return !!o && !explicitPos.has(id) && (CARD_KINDS.has(o.geometry.kind) || CONTROL_KINDS.has(o.geometry.kind))

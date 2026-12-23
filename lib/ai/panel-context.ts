@@ -11,6 +11,7 @@ import { useDocStore } from '@/lib/store/document'
 import { findPageMeta, useWorkspaceStore } from '@/lib/store/workspace'
 import { viewportBounds } from '@/lib/scene/insertables'
 import { systemVariablesOf } from '@/lib/formula/system-scope'
+import { editPage, type EditPage } from '@/lib/ai/edit-page'
 import { describeSurface } from '@/lib/ai/page-context'
 import { briefPage, type BriefItem } from '@/lib/ai/brief/page-brief'
 import { summaryFor } from '@/lib/ai/brief/summary'
@@ -26,6 +27,8 @@ export interface PanelContext {
   pageLabel: string
   /** Ids and parameter NAMES only — enough to verify an edit plan server-side, without shipping the document itself. */
   pageObjects: Record<string, { kind: string; params: string[] }>
+  /** The same page with every setting that can be changed, for the lane that changes it. */
+  pageEdit?: EditPage
   /** id → what a person calls it. */
   pageNames: Record<string, string>
   stats: { items: number; shown: number; summarised: number; chars: number }
@@ -69,7 +72,8 @@ export function buildPanelContext(pageId: string | null | undefined, pageKind: P
     pageSurface: surface,
     hasSelection: sel.length > 0,
     pageLabel: sel.length > 0 ? `${sel.length} selected object(s)` : 'the page you are on',
-    pageObjects: Object.fromEntries(Object.values(page.objects).map((o) => [o.id, { kind: o.geometry.kind, params: Object.keys(o.parameters) }])),
+    pageObjects: Object.fromEntries(Object.values(page.objects).map((o) => [o.id, { kind: o.geometry.kind, params: [...Object.keys(o.parameters), ...o.behaviors.flatMap((b) => Object.keys(b.params))] }])),
+    pageEdit: editPage(page, sel),
     pageNames: brief.names,
     stats: brief.stats,
   }

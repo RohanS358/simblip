@@ -24,7 +24,7 @@ import { systemOf, systemScope } from '@/lib/formula/system-scope'
 import { useDocStore } from '@/lib/store/document'
 import { pushSample, notify, clearBuffer } from './bus'
 import { connectorPath } from '@/lib/render/connector-path'
-import { buildCircuit, stepCircuit, type Circuit } from '@/lib/circuit/engine'
+import { buildCircuit, circuitPace, stepCircuit, type Circuit } from '@/lib/circuit/engine'
 import { pushEvent, clearEvents } from './event-log'
 import { syncFlow, resetFlow } from './flow'
 
@@ -801,12 +801,13 @@ function applyChargeForces(w: World, frameScope: Scope) {
         const Bz = f.Bz(frameScope)
         // Lorentz force F = q·v×B with B = (0,0,Bz) out of the page, converted
         // through the same screen/physical Y-flip the rest of the engine uses.
-        const vx = c.body.velocity.x
-        const vy = c.body.velocity.y
-        Matter.Body.applyForce(c.body, p, {
-          x: q * -vy * Bz * BFIELD_SCALE,
-          y: q * vx * Bz * BFIELD_SCALE,
-        })
+        // A magnetic force turns the velocity and never changes its size. Pushing sideways once a step adds a little speed every
+        // time (80% in two seconds: the circle was a growing spiral), so the push is the one that turns it by the exact angle.
+        const { x: vx, y: vy } = c.body.velocity
+        const perForce = (STEP * (1000 / 60)) / c.body.mass // change of velocity (px per 1/60 s) for a unit force over one step
+        const turn = q * Bz * BFIELD_SCALE * perForce
+        const side = Math.sin(turn) / perForce, back = (1 - Math.cos(turn)) / perForce
+        Matter.Body.applyForce(c.body, p, { x: -vy * side - vx * back, y: vx * side - vy * back })
       }
     }
   }
@@ -1437,6 +1438,10 @@ export function dielectricValues(
   }
 }
 
+/** One step of simulated time, in seconds: shorter when the page is only a circuit that is too quick to watch (circuitPace). */
+const stepOf = (w: World, objects: Record<string, SceneObject>): number =>
+  (STEP / 1000) * (w.circuit && !w.bodies.some((b) => !b.body.isStatic) ? circuitPace(w.circuit, objects) : 1)
+
 function sample(w: World) {
   if (w.circuit) {
     // electrical readings feed the same graph bus as body channels
@@ -1528,14 +1533,15 @@ function frame(now: number) {
   w.acc = Math.min(w.acc + elapsed * (ts - 1), 600) // elapsed already added once above
   if (ts > 0 && w.acc >= STEP) pushHistory(w)
   let steps = 0
+  const dt = stepOf(w, pageObjects)
   while (w.acc >= STEP && ts > 0 && steps < 60) {
     applyLiveParams(w, scope, STEP)
     Matter.Engine.update(w.engine, STEP)
     if (w.circuit) {
-      stepCircuit(w.circuit, STEP / 1000, w.t, pageObjects)
+      stepCircuit(w.circuit, dt, w.t, pageObjects)
       syncElectricMotors(w)
     }
-    w.t += STEP / 1000
+    w.t += dt
     stepped = true
     steps++
     w.acc -= STEP
@@ -1598,12 +1604,13 @@ export function stepFrame() {
   const scope = worldScope(world)
   const pageObjects = docState.pages[world.pageId]?.objects ?? {}
   pushHistory(world)
+  const dt = stepOf(world, pageObjects)
   // one display frame = two 120 Hz physics steps
   for (let i = 0; i < 2; i++) {
     applyLiveParams(world, scope, STEP)
     Matter.Engine.update(world.engine, STEP)
-    if (world.circuit) stepCircuit(world.circuit, STEP / 1000, world.t, pageObjects)
-    world.t += STEP / 1000
+    if (world.circuit) stepCircuit(world.circuit, dt, world.t, pageObjects)
+    world.t += dt
   }
   syncDom(world)
   syncTracers(world, scope, (2 * STEP) / 1000)
