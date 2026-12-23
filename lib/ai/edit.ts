@@ -8,6 +8,7 @@
 import { z } from 'zod'
 import type { PageDoc } from '@/lib/scene/types'
 import type { SimScriptGenerator } from './generate'
+import { normalisePlan } from './edit-page'
 import { verifyPlan, ADDABLE_GEOMETRY, type EditPlan } from './edit-ops'
 import { COMPONENTS } from '@/lib/scene/factory'
 import { BEHAVIOR_TYPES } from '@/lib/behaviors/registry'
@@ -65,6 +66,30 @@ ${componentList()}
 BEHAVIORS
 ${BEHAVIOR_TYPES.join(' ')}`
 
+/** For a small on-device model: only what an edit needs, shown by example. The long form lists every part in the app. */
+export const EDIT_SYSTEM_COMPACT = `You change things on a student's page. Reply with ONE JSON object and nothing else: {"ops":[...],"summary":"one short sentence"}
+
+Each op is one of:
+{"op":"setParam","id":"<name>","name":"<setting>","value":"<new value>"} - change a number or some text. Only settings shown in the list.
+{"op":"update","id":"<name>","position":{"x":0,"y":0},"size":{"w":0,"h":0},"rotation":0,"color":"red","name":"new name"} - only the parts that change. x grows to the right, y grows DOWN.
+{"op":"remove","ids":["<name>"]}
+{"op":"setVariable","name":"g","expr":"0"} - g is gravity, drag is air resistance, timeScale is the speed of time (0.5 is half speed).
+{"op":"add","component":"note","position":{"x":0,"y":0},"params":{"text":"..."}} - component is one of: ${ADDABLE_GEOMETRY.join(' ')}
+
+Copy names exactly as in the list. <SELECTED> is what "this" and "it" mean. Write real content, never a placeholder. Use the fewest ops.
+
+EXAMPLE PAGE
+mass: mass, mass=2, position x=300 y=200, size w=70 h=70
+spring: spring, k=30, position x=320 y=40, size w=24 h=200
+note: note, text="hello", position x=600 y=40, size w=220 h=200
+"set the spring constant to 45" -> {"ops":[{"op":"setParam","id":"spring","name":"k","value":"45"}],"summary":"Set the spring constant to 45."}
+"make the mass lighter" -> {"ops":[{"op":"setParam","id":"mass","name":"mass","value":"1"}],"summary":"Made the mass lighter: 1 kg instead of 2."}
+"delete the note" -> {"ops":[{"op":"remove","ids":["note"]}],"summary":"Deleted the note."}
+"move the mass up and make it blue" -> {"ops":[{"op":"update","id":"mass","position":{"x":300,"y":100},"color":"blue"}],"summary":"Moved the mass up and made it blue."}
+"make the mass bigger" -> {"ops":[{"op":"update","id":"mass","size":{"w":110,"h":110}}],"summary":"Made the mass bigger."}
+"write what inertia is in the note" -> {"ops":[{"op":"setParam","id":"note","name":"text","value":"Inertia is the tendency of a body to keep its state of rest or motion."}],"summary":"Wrote the definition of inertia."}
+"make it slow motion" -> {"ops":[{"op":"setVariable","name":"timeScale","expr":"0.5"}],"summary":"Slowed the simulation to half speed."}`
+
 export interface EditResult {
   plan: EditPlan
   attempts: number
@@ -97,7 +122,7 @@ function extractJson(raw: string): unknown {
 export async function generateEditPlan(
   request: string,
   doc: PageDoc | undefined,
-  opts: { generator: SimScriptGenerator; systemPrompt?: string }
+  opts: { generator: SimScriptGenerator; systemPrompt?: string; refs?: Record<string, string> }
 ): Promise<EditResult> {
   const system = opts.systemPrompt ?? EDIT_SYSTEM_PROMPT
   let prompt = request
@@ -110,7 +135,7 @@ export async function generateEditPlan(
 
     let parsed: unknown
     try {
-      parsed = extractJson(raw)
+      parsed = normalisePlan(extractJson(raw), opts.refs)
     } catch (e) {
       lastErrors = [e instanceof Error ? e.message : 'unparseable reply']
       prompt = `${request}\n\nYour last reply was not valid JSON (${lastErrors[0]}). Reply with ONLY the JSON object.`
@@ -127,7 +152,7 @@ export async function generateEditPlan(
   }
 
   throw new EditFailedError(
-    "I couldn't build a valid edit for that.",
+    "I couldn't work out that change. Name the object and what to change, for example \u201cset the spring constant to 50\u201d or \u201cdelete the graph\u201d.",
     lastErrors,
     lastRaw
   )

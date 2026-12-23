@@ -146,7 +146,8 @@ export async function streamAi(req: AiRequest, signal: AbortSignal, onEvent: (e:
   try {
     await localEngine.ensure(route.tier, signal)
     await runAi(req, {
-      script: generator,
+      script: (late?: AbortSignal) => Promise.resolve(localEngine.generator(late ? AbortSignal.any([signal, late]) : signal)),
+      signal,
       explain: generator,
       emit: onEvent,
       streaming: true,

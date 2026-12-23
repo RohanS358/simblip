@@ -39,6 +39,8 @@ export const aiResponseSchema = z.object({
    *  applied — the client previews it and the user confirms. Typed loosely
    *  here so lib/ai/edit-ops.ts stays the single source of truth for the op
    *  vocabulary; it is re-verified against the live page before applying. */
+  /** One sentence on what to watch in the simulation; said aloud in a call. */
+  look: z.string().optional(),
   /** Tools the assistant used this turn, in order — shown as chips, so an
    *  action is never invisible. */
   toolSteps: z

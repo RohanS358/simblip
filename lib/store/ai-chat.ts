@@ -62,6 +62,8 @@ export interface AiTurn {
   /** A proposed set of edits to the page, awaiting confirmation. Typed as
    *  unknown so the store stays free of the op vocabulary; ai-panel.tsx
    *  narrows it and re-verifies before applying. */
+  /** Its simulation is still being built; what it shows is added to the answer when it is ready. */
+  sceneComing?: boolean
   editPlan?: { ops: unknown[]; summary: string }
   /** Has the edit plan been applied? Stops a double-apply. */
   editApplied?: boolean

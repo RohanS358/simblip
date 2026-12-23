@@ -23,6 +23,7 @@
 // The common case pays nothing for safety, and only a genuine failure costs a
 // round. See lib/ai/simscript-lint.ts for what "verify" covers.
 
+import { hangFromHinge } from '@/lib/scene/fit-box'
 import { lintSimScript } from './simscript-lint'
 import { autofixSimScript } from './simscript-fix'
 import { fewShotMessages } from './few-shot'
@@ -331,6 +332,10 @@ export async function generateSimScript(
     /** Repair rounds after the first attempt. Defaults to MAX_REPAIRS; a scene that only ACCOMPANIES an answer gets
      *  fewer, because each round is a full generation the student waits through. */
     repairs?: number
+    /** The closest working scene, as the ONLY example: a small model follows one near one better than several far ones. */
+    example?: { role: 'user' | 'assistant'; content: string }[]
+    /** Faults the linter does not look for. */
+    check?: (script: string) => string[]
   } = {}
 ): Promise<GenerateResult> {
   const generator = opts.generator ?? (await pickGenerator())
@@ -339,7 +344,7 @@ export async function generateSimScript(
   // Worked examples closest to this request. The corpus built these all
   // along and nothing ever sent them to the model; retrieving four lifted
   // lint-clean output from 7/15 to 12/15 on held-out course prompts.
-  const shots = fewShotMessages(userPrompt, opts.shots)
+  const shots = opts.example ?? fewShotMessages(userPrompt, opts.shots)
 
   let prompt = userPrompt
   let lastScript = ''
@@ -361,7 +366,7 @@ export async function generateSimScript(
     // fixes those from the registries for free. Only what survives that is
     // worth ~2.2s of GPU. Both passes are microseconds, and the fix pass runs
     // only on a failure, so a clean generation pays nothing for any of it.
-    let result = lintSimScript(raw)
+    let result = lintSimScript(hangFromHinge(raw))
     if (!result.ok) {
       const fixed = autofixSimScript(result.cleaned)
       if (fixed.notes.length > 0) {
@@ -371,6 +376,8 @@ export async function generateSimScript(
         result = { ...relinted, warnings: [...relinted.warnings, ...fixed.notes] }
       }
     }
+    const faults = result.ok ? opts.check?.(result.cleaned) ?? [] : []
+    if (faults.length) result = { ...result, ok: false, errors: faults }
     lastScript = result.cleaned
     lastErrors = result.errors
 

@@ -24,8 +24,58 @@ const SYMBOLS: [RegExp, string][] = [
 const LATEX: Record<string, string> = { pi: 'pi', cdot: ' times ', times: ' times ', div: ' divided by ', Delta: 'change in ', delta: 'delta', theta: 'theta', omega: 'omega', Omega: 'ohms', mu: 'mu', lambda: 'lambda', sqrt: 'square root of ', frac: ' ', left: '', right: '', approx: ' is approximately ', leq: ' is at most ', geq: ' is at least ', infty: 'infinity' }
 
 export function speakable(text: string): string {
-  let t = text.replace(/\$([^$]+)\$/g, '$1').replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, ' $1 over $2 ').replace(/\\([a-zA-Z]+)/g, (_, c: string) => ` ${LATEX[c] ?? c} `).replace(/[{}^_]/g, ' ')
+  let t = text.replace(/\$\$?([^$]+)\$\$?/g, '$1').replace(/\\(?:text|mathrm|mathbf|vec|hat)\{([^{}]*)\}/g, '$1').replace(/\\[,;:! ]/g, ' ')
+  t = t.replace(/\^\s*\{?2\}?(?!\d)/g, ' squared').replace(/\^\s*\{?3\}?(?!\d)/g, ' cubed').replace(/\^\s*\{([^{}]*)\}|\^\s*(-?\w+)/g, (_, a, b) => ` to the power ${a ?? b}`)
+  // Inside out, so a fraction within a root, or within another fraction, is read as one.
+  for (let n = 0; n < 4 && /\\frac/.test(t); n++) t = t.replace(/\\d?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, ' $1 over $2 ').replace(/\\sqrt\s*\{([^{}\\]*)\}/g, ' square root of $1 ')
+  t = t.replace(/\\([a-zA-Z]+)/g, (_, c: string) => ` ${LATEX[c] ?? c} `).replace(/[{}^_]/g, ' ')
   for (const [re, to] of UNITS) t = t.replace(re, to)
   for (const [re, to] of SYMBOLS) t = t.replace(re, to)
   return t.replace(/\s+/g, ' ').replace(/\s([,.;:!?])/g, '$1').trim()
+}
+
+/** Split streamed text into finished sentences + the unfinished rest. Pure, exported for the test. */
+export function takeSentences(text: string): { done: string[]; rest: string } {
+  const out: string[] = []
+  // A sentence ends at . ! ? FOLLOWED BY whitespace (so 3.62 and m/s².x stay whole), or at a line break.
+  const end = /[.!?]+(?=\s)|\n+/g
+  let last = 0
+  for (let m = end.exec(text); m; m = end.exec(text)) {
+    const s = text.slice(last, end.lastIndex).trim()
+    if (s) out.push(s)
+    last = end.lastIndex
+  }
+  return { done: out, rest: text.slice(last) } // exact slice: the caller counts spoken characters from its length
+}
+
+/** Markdown/LaTeX that reads badly aloud: headings, bullets, emphasis, display maths and code. Pure. */
+export function forSpeech(line: string): string {
+  return line
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\$\$[\s\S]*?\$\$/g, ' ')
+    .replace(/^\s*(#{1,6}|[-*+]|\d+\.)\s+/gm, '')
+    .replace(/\*\*|__|`/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** A model's answer as it is said in a call, sentence by sentence as it is written: formulas in words, no markup. `add` takes the
+ *  next piece and returns what is ready to be shown and spoken; `end` returns the rest. Pure. */
+export function spokenStream(fix: (sentence: string) => string = (s) => s) {
+  let waiting = ''
+  const say = (s: string) => speakable(forSpeech(fix(s).replace(/\$\$/g, '$').replace(/\\\(|\\\)|\\\[|\\\]/g, ' ')))
+  const join = (xs: string[]) => xs.map(say).filter(Boolean).map((s) => s + ' ').join('')
+  return {
+    add(piece: string) {
+      waiting += piece
+      const { done, rest } = takeSentences(waiting)
+      waiting = rest
+      return join(done)
+    },
+    end() {
+      const last = join([waiting])
+      waiting = ''
+      return last
+    },
+  }
 }
