@@ -33,9 +33,16 @@ self.onmessage = (e: MessageEvent<Job>) => {
 async function speak(e: MessageEvent<Job>) {
   const { id, text, voice, device } = e.data
   const post = (m: Record<string, unknown>, t?: Transferable[]) => self.postMessage({ id, ...m }, { transfer: t ?? [] })
+  // Let a waiting `cancel` in first: queued lines follow one another without ever reaching the message loop, and lines nobody
+  // wanted any more were still being made, seconds each, before the new answer.
+  await new Promise((r) => setTimeout(r))
   try {
     const tts = await load(device, (p) => post({ type: 'progress', progress: p }))
-    if (!text) return post({ type: 'done', samples: new Float32Array(0), rate: 24000 }) // just getting ready
+    if (!text) {
+      // Just getting ready. On a GPU the first line also compiles the shaders, seconds of silence: say something nobody hears.
+      if (device === 'webgpu') await tts.generate('Hello there.', { voice: voice as never })
+      return post({ type: 'done', samples: new Float32Array(0), rate: 24000 })
+    }
     if (id <= cancelled) return post({ type: 'error', message: 'cancelled' })
     const out = await tts.generate(text, { voice: voice as never })
     const samples = out.audio as Float32Array

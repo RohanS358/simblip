@@ -44,9 +44,9 @@ async function toSamples(blob: Blob): Promise<Float32Array> {
 
 let queue: Promise<unknown> = Promise.resolve()
 /** Transcribe a recording on this device. Rejects on failure so the caller can say so. One at a time: the model holds one
- *  session, and live transcription asks again while the last pass may still be running. */
-export function transcribe(blob: Blob, onProgress?: SpeechProgress, live = false): Promise<string> {
-  const p = queue.then(() => transcribeNow(blob, onProgress, live))
+ *  session, and live transcription asks again while the last pass may still be running. `fromMs` leaves out the start. */
+export function transcribe(blob: Blob, onProgress?: SpeechProgress, live = false, fromMs = 0): Promise<string> {
+  const p = queue.then(() => transcribeNow(blob, onProgress, live, fromMs))
   queue = p.catch(() => {})
   return p
 }
@@ -62,8 +62,9 @@ export async function prepareSpeech(only?: 'live'): Promise<void> {
 }
 let prepared: 'live' | 'all' | undefined
 
-async function transcribeNow(blob: Blob, onProgress?: SpeechProgress, live = false): Promise<string> {
-  const [audio, dev] = await Promise.all([toSamples(blob), pickDevice()])
+async function transcribeNow(blob: Blob, onProgress?: SpeechProgress, live = false, fromMs = 0): Promise<string> {
+  const [all, dev] = await Promise.all([toSamples(blob), pickDevice()])
+  const audio = fromMs > 0 ? all.slice(Math.round((fromMs / 1000) * RATE)) : all
   const w = getWorker()
   const id = ++seq
   const text = await new Promise<string>((resolve, reject) => {

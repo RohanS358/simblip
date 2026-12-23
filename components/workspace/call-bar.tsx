@@ -1,6 +1,6 @@
 'use client'
 
-// The voice call: a button that starts it, and a bar that shows what the call is doing while it runs.
+// The voice call: a button that starts it, and a short status shown while it runs.
 
 import { Loader2, Phone, PhoneOff } from 'lucide-react'
 import { toast } from 'sonner'
@@ -14,7 +14,7 @@ const LABEL: Record<CallPhase, string> = {
   hearing: 'Hearing you…',
   transcribing: 'Got it…',
   thinking: 'Thinking…',
-  speaking: 'Speaking — talk to interrupt',
+  speaking: 'Speaking…',
 }
 
 export function CallButton({ send, abort }: { send: (text: string) => void; abort: () => void }) {
@@ -40,28 +40,20 @@ export function CallButton({ send, abort }: { send: (text: string) => void; abor
   )
 }
 
-export function CallBar() {
-  const { phase, caption, loading } = useCall()
+/** What the call is doing, in a few words beside the buttons. The words themselves are written in the message box. */
+export function CallStatus() {
+  const phase = useCall((s) => s.phase)
+  const loading = useCall((s) => s.loading)
   const waitingFor = useEngine(waitLabel)
   if (phase === 'off') return null
   const live = phase === 'listening' || phase === 'hearing'
+  const label = loading > 0 && loading < 1 ? `Voice… ${Math.round(loading * 100)}%` : phase === 'thinking' ? waitingFor.replace(/ (the|your) \w+/, '') : LABEL[phase]
   return (
-    <div className="mb-2 flex items-start gap-2 rounded-xl border border-border/60 bg-muted/40 px-3 py-2" role="status" aria-live="polite">
-      <span className="relative mt-1 flex h-2.5 w-2.5 shrink-0">
-        {live && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500/60" />}
-        <span className={`relative inline-flex h-2.5 w-2.5 rounded-full ${live ? 'bg-emerald-500' : phase === 'speaking' ? 'bg-primary' : 'bg-muted-foreground'}`} />
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5 text-ui-xs font-medium">
-          {(phase === 'transcribing' || phase === 'thinking') && <Loader2 className="h-3 w-3 animate-spin" />}
-          {phase === 'thinking' ? waitingFor : LABEL[phase]}
-          {loading > 0 && loading < 1 && <span className="text-muted-foreground">· getting the voice ready {Math.round(loading * 100)}%</span>}
-        </div>
-        {caption && <p className="mt-0.5 line-clamp-3 text-ui-xs text-muted-foreground">{caption}</p>}
-      </div>
-      <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-ui-xs" onClick={endCall}>
-        Hang up
-      </Button>
-    </div>
+    <span role="status" data-call-phase={phase} title={phase === 'speaking' ? 'Talk to interrupt' : label} className="flex min-w-0 items-center gap-1.5 text-ui-xs font-medium text-muted-foreground">
+      {phase === 'transcribing' || phase === 'thinking'
+        ? <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+        : <span className={`h-2 w-2 shrink-0 rounded-full ${live ? 'animate-pulse bg-emerald-500' : 'bg-primary'}`} />}
+      <span className="truncate">{label}</span>
+    </span>
   )
 }

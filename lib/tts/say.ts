@@ -110,21 +110,25 @@ function play(samples: Float32Array, rate: number): Promise<void> {
   })
 }
 
-/** Speak a line; `onLoad` reports the one-time voice download (0–1). */
-export async function say(text: string, onLoad?: (p: number) => void): Promise<void> {
+/** Speak a line; `onLoad` reports the one-time voice download (0–1), `onStart` the moment there is sound to hear. */
+export async function say(text: string, onLoad?: (p: number) => void, onStart?: () => void): Promise<void> {
   const line = speakable(text)
   if (!line) return
+  const at = stops
+  let started = false
+  const begin = () => { if (!started) (started = true), onStart?.() }
   if (await neuralAvailable()) {
+    if (stops !== at) return
     try {
-      return await speakNeural(text, 1)
+      return await speakNeural(text, 1, begin)
     } catch {
       // server voice failed mid-call: fall through to the browser voice
     }
   }
-  const at = stops
   for (const clip of await make(line, onLoad)) {
     const { samples, rate } = await clip
     if (stops !== at) return
+    begin()
     await play(samples, rate)
   }
 }

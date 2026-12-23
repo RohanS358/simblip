@@ -47,7 +47,7 @@ import {
 import { toast } from 'sonner'
 import { MicButton, type Dictation } from './mic-button'
 import { finishTurn, useCall } from '@/lib/ai/call'
-import { CallBar, CallButton } from './call-bar'
+import { CallButton, CallStatus } from './call-bar'
 import { ChatContainerContent, ChatContainerFollow, ChatContainerRoot } from '@/components/ui/chat-container'
 import { Message, MessageContent } from '@/components/ui/message'
 import {
@@ -295,6 +295,9 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
   const onCall = useCall((s) => s.phase !== 'off')
   /** Speech comes first here too: hearing the student and reading ahead on one processor starve each other. */
   const speaking = useCall((s) => s.phase === 'hearing' || s.phase === 'transcribing')
+  /** In a call the message box shows what is being said, by the student and then by the assistant, unless something is typed there. */
+  const callText = useCall((s) => s.caption)
+  const assistantTalks = useCall((s) => s.phase === 'speaking')
   useEffect(() => { if (speaking) stopWarming() }, [speaking])
   const onDevice = route.where === 'device'
   useEffect(() => {
@@ -873,18 +876,22 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
             ))}
           </div>
         )}
-        <CallBar />
         <div ref={boxRef}>
         <PromptInput
-          value={input}
+          value={input || callText}
           // Typing takes over from dictation: the words so far stay, and are no longer rewritten.
-          onValueChange={(v) => { dictation.current?.cancel(); setInput(v) }}
+          onValueChange={(v) => {
+            dictation.current?.cancel()
+            // Typing over the call's words starts a message of its own; the words themselves are not editable.
+            if (input || !callText) setInput(v)
+            else if (v.startsWith(callText)) setInput(v.slice(callText.length))
+          }}
           isLoading={busy}
           onSubmit={() => void submit()}
           className="border-border/60 bg-card/60"
         >
           <PromptInputTextarea
-            placeholder={placeholder}
+            placeholder={onCall ? 'Say something…' : placeholder}
             onFocus={() => setEngaged(true)}
             onKeyDown={(e) => {
               if (slash.length > 0) {
@@ -895,7 +902,7 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
               // Tab takes the suggestion on show, so the examples are still one keystroke away.
               if (e.key === 'Tab' && !e.shiftKey && !input && hint) { e.preventDefault(); setInput(hint.prompt) }
             }}
-            className="text-ui-sm"
+            className={cn('text-ui-sm', !input && assistantTalks && 'text-muted-foreground')}
           />
           <PromptInputActions className="justify-between gap-1.5 pt-1.5">
             <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -917,6 +924,7 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
                   <GraduationCap className="h-3 w-3" /> Teacher <X className="h-2.5 w-2.5" />
                 </button>
               )}
+              <CallStatus />
               <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
         {(attachments.length > 0 || reading) && (
                   <div className="flex min-w-0 items-center gap-1">
@@ -966,7 +974,7 @@ export function AiPanel({ pageId }: { pageId: string | null }) {
               <Button
                 size="icon-sm"
                 className="rounded-full transition-transform duration-150 ease-strong active:scale-90"
-                disabled={!busy && !input.trim() && attachments.length === 0}
+                disabled={!busy && !input.trim() && attachments.length === 0 && !(speaking && callText)}
                 onClick={() => (busy ? abortRef.current?.abort() : void submit())}
               >
                 {busy ? <Square className="h-3 w-3 fill-current" /> : <ArrowUp className="h-4 w-4" strokeWidth={2.5} />}

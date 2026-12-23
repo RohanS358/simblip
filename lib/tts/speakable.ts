@@ -24,7 +24,7 @@ const SYMBOLS: [RegExp, string][] = [
 const LATEX: Record<string, string> = { pi: 'pi', cdot: ' times ', times: ' times ', div: ' divided by ', Delta: 'change in ', delta: 'delta', theta: 'theta', omega: 'omega', Omega: 'ohms', mu: 'mu', lambda: 'lambda', sqrt: 'square root of ', frac: ' ', left: '', right: '', approx: ' is approximately ', leq: ' is at most ', geq: ' is at least ', infty: 'infinity' }
 
 export function speakable(text: string): string {
-  let t = text.replace(/\$([^$]+)\$/g, '$1').replace(/\\([a-zA-Z]+)/g, (_, c: string) => ` ${LATEX[c] ?? c} `).replace(/[{}^_]/g, ' ')
+  let t = text.replace(/\$([^$]+)\$/g, '$1').replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, ' $1 over $2 ').replace(/\\([a-zA-Z]+)/g, (_, c: string) => ` ${LATEX[c] ?? c} `).replace(/[{}^_]/g, ' ')
   for (const [re, to] of UNITS) t = t.replace(re, to)
   for (const [re, to] of SYMBOLS) t = t.replace(re, to)
   return t.replace(/\s+/g, ' ').replace(/\s([,.;:!?])/g, '$1').trim()

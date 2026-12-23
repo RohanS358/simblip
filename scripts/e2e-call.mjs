@@ -50,9 +50,10 @@ const seen = new Set()
 const t0 = Date.now()
 let heard = ''
 while (Date.now() - t0 < Number(arg('max', 240)) * 1000) {
-  const bar = page.getByRole('status').filter({ hasText: /Listening|Hearing|Got it|Thinking|Speaking/ }).first()
-  const text = (await bar.textContent({ timeout: 1000 }).catch(() => '')) ?? ''
-  const phase = /Speaking/.test(text) ? 'speaking' : /Thinking/.test(text) ? 'thinking' : /Got it/.test(text) ? 'transcribing' : /Hearing/.test(text) ? 'hearing' : /Listening/.test(text) ? 'listening' : ''
+  const bar = page.locator('[data-call-phase]')
+  // The words are written in the message box, the phase beside the buttons.
+  const text = await page.getByPlaceholder('Say something…').inputValue({ timeout: 1000 }).catch(() => '')
+  const phase = (await bar.getAttribute('data-call-phase', { timeout: 1000 }).catch(() => '')) ?? ''
   if (phase && !seen.has(phase)) {
     seen.add(phase)
     console.log(`${((Date.now() - t0) / 1000).toFixed(1)}s  ${phase}  ${text.replace(/\s+/g, ' ').slice(0, 140)}`)

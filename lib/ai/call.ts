@@ -5,8 +5,9 @@
 // and it listens. Everything runs in the browser (Whisper + Kokoro in workers); no audio leaves the device.
 
 import { create } from 'zustand'
-import { prepareSpeech, SLICE_MS, transcribe } from './speech'
+import { MAX_RECORD_MS, prepareSpeech, SLICE_MS, transcribe } from './speech'
 import { prepareVoice, say, stopSpeaking, unlockAudio, upNext } from '@/lib/tts/say'
+import { speakable } from '@/lib/tts/speakable'
 import { useAiChat } from '@/lib/store/ai-chat'
 
 export type CallPhase = 'off' | 'listening' | 'hearing' | 'transcribing' | 'thinking' | 'speaking'
@@ -27,9 +28,36 @@ const S = () => useCall.getState()
 const END_SILENCE_MS = 800
 /** Loud-enough sound for this long counts as speech (filters clicks and coughs). */
 const SPEECH_MS = 200
-/** While the assistant speaks, the bar for "the student is interrupting" is higher: echo cancellation leaves residue. */
-const BARGE_FACTOR = 2.5
+/** While the assistant speaks, cutting in takes a louder and longer sound: echo cancellation leaves residue. */
+const BARGE_MS = 300
+const BARGE_LEVEL = 0.03
 const MIN_LEVEL = 0.012
+/** Speech is noticed only once some of it has been heard; what was recorded just before that belongs to it too. */
+const LEAD_MS = 1200
+/** The room's noise is the quietest moment of the last two seconds: speech always has gaps, a fan has none. */
+const FLOOR_TICKS = 40
+const TICK_MS = 50
+
+/** Is someone speaking? Fed one loudness reading per tick. Pure, exported for the test. */
+export class Ear {
+  loudFor = 0
+  quietFor = 0
+  private recent: number[] = []
+  hear(v: number, overAssistant = false) {
+    this.recent.push(v)
+    if (this.recent.length > FLOOR_TICKS) this.recent.shift()
+    const floor = Math.min(...this.recent)
+    if (v > (overAssistant ? Math.max(BARGE_LEVEL, floor * 2.5) : Math.max(MIN_LEVEL, floor * 2))) {
+      this.loudFor += TICK_MS
+      this.quietFor = 0
+    } else {
+      // Counted down, not cleared: words have gaps, and no sentence is 300 ms of unbroken sound.
+      this.loudFor = Math.max(0, this.loudFor - TICK_MS)
+      this.quietFor += TICK_MS
+    }
+  }
+  reset() { this.loudFor = this.quietFor = 0 }
+}
 
 /** Split streamed text into finished sentences + the unfinished rest. Pure, exported for the test. */
 export function takeSentences(text: string): { done: string[]; rest: string } {
@@ -65,9 +93,10 @@ let deps: { send: (text: string) => void; abort: () => void } | null = null
 let unsub: (() => void) | null = null
 let queue: string[] = []
 let talking = false
-let floor = 0.01
-let loudFor = 0
-let quietFor = 0
+let ear = new Ear()
+/** When this recording began, and how much of its start came before the student's turn. */
+let recordedAt = 0
+let skipMs = 0
 /** Live transcription of the turn being spoken: is a pass under way, and how much of the recording it covers. */
 let hearing = false
 let read = 0
@@ -87,6 +116,8 @@ function record() {
   if (rec && rec.state === 'recording') (rec.ondataavailable = null), rec.stop()
   chunks = []
   read = 0
+  skipMs = 0
+  recordedAt = performance.now()
   rec = new MediaRecorder(stream)
   rec.ondataavailable = (e) => e.data.size && chunks.push(e.data)
   rec.start(SLICE_MS)
@@ -98,7 +129,7 @@ function hearSoFar() {
   read = chunks.length
   const mine = rec
   hearing = true
-  void transcribe(new Blob(chunks, { type: rec.mimeType }), (_phase, p) => S().set({ loading: p }), true)
+  void transcribe(new Blob(chunks, { type: rec.mimeType }), (_phase, p) => S().set({ loading: p }), true, skipMs)
     .then((text) => {
       if (rec === mine && text && S().phase === 'hearing') S().set({ caption: text })
     })
@@ -129,22 +160,28 @@ function listen() {
   unsub?.()
   unsub = null
   talking = false
-  loudFor = quietFor = 0
+  ear.reset()
   S().set({ phase: 'listening', caption: '' })
   record()
 }
 
+/** The student has started to speak, a moment ago. */
+function startTurn() {
+  skipMs = Math.max(0, performance.now() - recordedAt - LEAD_MS)
+  S().set({ phase: 'hearing', caption: '' })
+}
+
 /** The student interrupted: stop speaking and thinking, keep what they are saying. */
 function bargeIn() {
+  // The microphone has been recording since the question was sent, so their first words are already in it.
   stopSpeaking()
   deps?.abort()
   queue = []
   unsub?.()
   unsub = null
   talking = false
-  quietFor = 0
-  S().set({ phase: 'hearing', caption: '' })
-  record()
+  ear.reset()
+  startTurn()
 }
 
 async function endOfTurn() {
@@ -153,7 +190,7 @@ async function endOfTurn() {
   let text = ''
   try {
     // The quick model: it wrote the words the student has just been reading, and a pause here is a pause in a conversation.
-    text = blob.size ? await transcribe(blob, (_phase, p) => S().set({ loading: p }), true) : ''
+    text = blob.size ? await transcribe(blob, (_phase, p) => S().set({ loading: p }), true, skipMs) : ''
   } catch {
     text = ''
   }
@@ -195,6 +232,8 @@ function ask(text: string) {
   })
   record() // keep the mic open so the student can cut in
   deps?.send(text)
+  // Not taken (the assistant was busy with something else): listen again rather than think for ever.
+  if (!useAiChat.getState().turns.some((t) => !before.has(t.id))) listen()
 }
 
 async function drain(isFinished: () => boolean) {
@@ -203,8 +242,8 @@ async function drain(isFinished: () => boolean) {
   try {
     while (queue.length && S().phase !== 'off' && S().phase !== 'hearing') {
       const line = queue.shift()!
-      S().set({ phase: 'speaking', caption: line })
-      await say(line, (p) => S().set({ loading: p < 1 ? p : 0 })).catch(() => {})
+      // "Speaking" from the first sound, not while the voice is still being made.
+      await say(line, (p) => S().set({ loading: p < 1 ? p : 0 }), () => S().set({ phase: 'speaking', caption: speakable(line) })).catch(() => {})
     }
   } finally {
     talking = false
@@ -219,25 +258,15 @@ async function drain(isFinished: () => boolean) {
 function tick() {
   const p = S().phase
   if (p === 'off' || p === 'transcribing') return
-  const v = level()
-  const busy = p === 'thinking' || p === 'speaking'
-  if (!busy && p === 'listening' && v < floor * 2) floor = floor * 0.95 + v * 0.05 // track the room's noise
-  const bar = Math.max(MIN_LEVEL, floor * 3) * (busy ? BARGE_FACTOR : 1)
-  if (v > bar) {
-    loudFor += 50
-    quietFor = 0
-  } else {
-    quietFor += 50
-    loudFor = 0
-  }
+  ear.hear(level(), p === 'thinking' || p === 'speaking')
   // Only SPEAKING can be interrupted: a cough while it thinks must not cancel the answer it is about to give.
-  if (p === 'speaking' && loudFor >= SPEECH_MS + 100) return bargeIn()
-  if (p === 'listening' && loudFor >= SPEECH_MS) S().set({ phase: 'hearing' })
-  if (p === 'hearing' && quietFor >= END_SILENCE_MS) void endOfTurn()
+  if (p === 'speaking' && ear.loudFor >= BARGE_MS) return bargeIn()
+  if (p === 'listening' && ear.loudFor >= SPEECH_MS) startTurn()
+  if (p === 'hearing' && (ear.quietFor >= END_SILENCE_MS || performance.now() - recordedAt - skipMs >= MAX_RECORD_MS)) void endOfTurn()
   else if (p === 'hearing') hearSoFar()
   // A long quiet spell is not worth transcribing: start the recording afresh so it never grows.
-  if (p === 'listening' && quietFor >= 10_000 && rec) {
-    quietFor = 0
+  if (p === 'listening' && ear.quietFor >= 10_000 && rec) {
+    ear.reset()
     void stopRecording().then(() => S().phase === 'listening' && record())
   }
 }
@@ -251,10 +280,10 @@ export async function startCall(d: { send: (text: string) => void; abort: () => 
   analyser = ctx.createAnalyser()
   analyser.fftSize = 1024
   ctx.createMediaStreamSource(stream).connect(analyser)
-  floor = 0.01
+  ear = new Ear()
   void prepareSpeech('live').then(prepareVoice)
   listen()
-  timer = setInterval(tick, 50)
+  timer = setInterval(tick, TICK_MS)
 }
 
 export function endCall() {
