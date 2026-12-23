@@ -10,7 +10,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
-import { Layers, Activity, TrendingUp, Sigma, Box, X, Maximize, TableProperties, Table2 } from 'lucide-react'
+import { X, Maximize, SlidersHorizontal, TableProperties } from 'lucide-react'
 import {
   LineChart,
   Line,
@@ -18,14 +18,14 @@ import {
   YAxis,
   CartesianGrid,
   ResponsiveContainer,
-  Legend,
   Tooltip,
   ReferenceLine,
+  ReferenceDot,
   Customized,
 } from 'recharts'
 import { subscribe, readBuffer, decimate } from '@/lib/physics/bus'
 import { compileExprChecked, evalExpr, type Scope } from '@/lib/formula/engine'
-import { sampleFunctions, autoYDomain, parseEntry, niceTicks, niceDomain, niceStep, fmtTick } from '@/lib/formula/plot-sample'
+import { sampleFunctions, autoYDomain, parseEntry, niceTicks, niceDomain, liveTimeWindow, holdRange, fmtTick } from '@/lib/formula/plot-sample'
 import { derivativeExpr } from '@/lib/formula/steps'
 import { fmtNum } from '@/lib/scene/format'
 import { usePrefs } from '@/lib/store/preferences'
@@ -34,6 +34,13 @@ import { parseBindings, type Binding } from '@/lib/scene/bindings'
 import { parseHeaders, parseData, evalTable, serializeHeaders, serializeData } from '@/lib/scene/table-data'
 import { createGeometry } from '@/lib/scene/factory'
 import { str } from '@/lib/scene/types'
+import { channelInfo } from '@/lib/scene/channels'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { ProbeButtons } from './probe-buttons'
 import { getString, type ObjectRendererProps } from './types'
 import { GRAPH_COLORS, parseSeries, splitList, type GraphSeries } from './graph-series'
@@ -288,6 +295,7 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
   const stacked = getString(object, 'stacked') === '1'
   const view: '2d' | '3d' = getString(object, 'view') === '3d' ? '3d' : '2d'
   const measuring = getString(object, 'measure') === '1'
+  const dataView = getString(object, 'dataView') === '1'
   const deriv = getString(object, 'deriv') === '1'
   const integ = getString(object, 'integ') === '1'
   const integAxis: 'x' | 'y' = getString(object, 'integAxis') === 'y' ? 'y' : 'x'
@@ -492,7 +500,8 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
 
   const multiSource = sourceIds.length > 1
   const nameOf = (id: string) => pageObjects?.[id]?.name ?? '?'
-  const seriesLabel = (s: GraphSeries) => (multiSource ? `${nameOf(s.objectId)} · ${s.channel}` : s.channel)
+  const seriesLabel = (s: GraphSeries) =>
+    multiSource ? `${nameOf(s.objectId)} · ${channelInfo(s.channel).name}` : channelInfo(s.channel).name
   // Bare key when plotting the primary source keeps phase plots (x = a
   // channel) and legacy docs rendering.
   const seriesKeyOf = (s: GraphSeries) =>
@@ -504,6 +513,7 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
     ...series.map((s, i) => ({
       key: seriesKeyOf(s),
       name: seriesLabel(s),
+      unit: channelInfo(s.channel).unit,
       color: GRAPH_COLORS[i % GRAPH_COLORS.length],
       dash: undefined as string | undefined,
       // Logic-probe/output channels are square waves — step rendering shows
@@ -514,6 +524,7 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
     ...formulas.map((f, i) => ({
       key: `f${i}`,
       name: f.name,
+      unit: '',
       color: GRAPH_COLORS[(series.length + i) % GRAPH_COLORS.length],
       dash: sourceIds.length > 0 ? '6 3' : undefined,
       step: false,
@@ -541,66 +552,90 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
     return autoYDomain(vals)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, uniform, yMinP, yMaxP, panels.map((p) => p.key).join(',')])
-  const yDomain: [number | string, number | string] = [yMinP ?? autoY?.[0] ?? 'auto', yMaxP ?? autoY?.[1] ?? 'auto']
 
   // ── Home view ── the numeric window shown when not zoomed. Computed here
   // (not left to recharts' 'auto') so ticks are round, 0 is findable, and
   // pan/zoom animate between real numbers.
-  // Live data: nobody knows the future values, so the window must adapt — but
-  // refitting every repaint is what made it jitter. Instead the range only
-  // GROWS during a run (like a scope's auto-range) and the time axis extends
-  // in whole tick steps ahead of the trace. A new run (t going backwards) or
-  // Reset view starts fresh.
-  const sticky = useRef<{ x: Domain; y: Domain; lastT: number } | null>(null)
+  // Live data: nobody knows the future values, but the frame must not chase
+  // them. It is held (liveTimeWindow / holdRange) and changes only in a few
+  // big steps; a rerun reuses the last frame so runs compare. Hiding a series
+  // doesn't move it either — "Fit" is how you ask for a new one.
+  const live = sourceIds.length > 0
+  const [fit, setFit] = useState<{ hidden: ReadonlySet<string> } | null>(null)
+  const panelKeys = panels.map((p) => p.key).join(',')
+  const held = useRef<{ key: string; fit: typeof fit; x: Domain | null; ys: Record<string, Domain | null>; lastT: number } | null>(null)
   const tickCount = { x: Math.max(3, Math.round(object.size.w / 75)), y: Math.max(3, Math.round(object.size.h / 55)) }
-  const homeView = useMemo((): View => {
-    let x0 = Infinity
-    let x1 = -Infinity
-    let y0 = Infinity
-    let y1 = -Infinity
-    const see = (r: Record<string, number>, key: string) => {
+  const homeView = useMemo((): View & { ys: Record<string, Domain> } => {
+    const span = (): Domain => [Infinity, -Infinity]
+    const add = (d: Domain, v: number) => {
+      if (v < d[0]) d[0] = v
+      if (v > d[1]) d[1] = v
+    }
+    const dx = span()
+    const ex = span() // x of points/tables only
+    const dy = span()
+    const perKey: Record<string, Domain> = {}
+    const see = (r: Record<string, number>, key: string, extra: boolean) => {
       const x = r[xChannel]
       const y = r[key]
       if (!Number.isFinite(x) || !Number.isFinite(y)) return
-      x0 = Math.min(x0, x)
-      x1 = Math.max(x1, x)
-      y0 = Math.min(y0, y)
-      y1 = Math.max(y1, y)
+      add(dx, x)
+      if (extra) add(ex, x)
+      add((perKey[key] ??= span()), y)
+      if (!fit?.hidden.has(key)) add(dy, y)
     }
-    for (const p of panels) if (!hidden.has(p.key)) for (const r of rows) see(r, p.key)
-    for (const e of extras) if (!hidden.has(e.key)) for (const r of e.data) see(r, e.key)
-    const formulaOnly = sourceIds.length === 0 && formulas.length > 0
-    let x: Domain = formulaOnly ? [defaultX0, 10] : [x0, x1]
-    // Points/curves alone get breathing room; a live time axis stays exact.
-    if (!formulaOnly && rows.length === 0 && x1 >= x0) {
-      const pad = (x1 - x0) * 0.08 || 1
-      x = niceDomain(x0 - pad, x1 + pad, tickCount.x)
-    }
-    if (!(x[1] > x[0])) x = Number.isFinite(x[0]) ? [x[0] - 1, x[0] + 1] : [0, 1]
-    let y: Domain = autoY ?? [y0, y1]
-    if (!(y[1] >= y[0])) y = [-1, 1]
-    const pad = (y[1] - y[0]) * 0.06 || 1
-    y = niceDomain(y[0] - pad, y[1] + pad, tickCount.y)
-    const lastT = rows[rows.length - 1]?.t
-    if (sourceIds.length > 0 && lastT !== undefined) {
-      if (xChannel === 't') {
-        const st = niceStep(x[1] - x[0], tickCount.x)
-        x = [Math.floor(x[0] / st) * st, Math.ceil(x[1] / st + 1e-9) * st]
-      } else x = niceDomain(x[0], x[1], tickCount.x)
-      const prev = sticky.current
-      if (prev && lastT >= prev.lastT) {
-        y = [Math.min(prev.y[0], y[0]), Math.max(prev.y[1], y[1])]
-        // a rolling time window must be free to slide; a phase plot grows
-        if (xChannel !== 't') x = [Math.min(prev.x[0], x[0]), Math.max(prev.x[1], x[1])]
+    for (const p of panels) for (const r of rows) see(r, p.key, false)
+    for (const e of extras) for (const r of e.data) see(r, e.key, true)
+    // Only formulas have asymptotes; a spike in measured data is real.
+    const spike = live && formulas.length === 0 ? null : autoY
+
+    const key = `${panelKeys}|${xChannel}`
+    const same = held.current?.key === key ? held.current : null
+    const prev = same && same.fit === fit ? same : null
+    const lastT = rows[rows.length - 1]?.t ?? 0
+    const nextY: Record<string, Domain | null> = {}
+    const rangeY = (id: string, d: Domain): Domain => {
+      if (!(d[1] >= d[0])) return prev?.ys[id] ?? [-1, 1]
+      if (!live) {
+        const pad = (d[1] - d[0]) * 0.06 || 1
+        return niceDomain(d[0] - pad, d[1] + pad, tickCount.y)
       }
-      sticky.current = { x, y, lastT }
+      const out = holdRange(prev?.ys[id] ?? null, d[0], d[1], id ? 3 : tickCount.y)
+      // All zeros so far says nothing about scale — don't commit to a frame.
+      nextY[id] = Math.max(Math.abs(d[0]), Math.abs(d[1])) > 1e-9 ? out : null
+      return out
     }
-    x = [xMinP ?? x[0], xMaxP ?? x[1]]
-    y = [yMinP ?? y[0], yMaxP ?? y[1]]
-    if (!(y[1] > y[0])) y = [y[0] - 1, y[0] + 1]
-    return { x, y }
+    let y = rangeY('', spike ?? dy)
+    const ys: Record<string, Domain> = {}
+    for (const p of panels) ys[p.key] = rangeY(p.key, perKey[p.key] ?? span())
+
+    let x: Domain
+    if (!live && formulas.length > 0) x = [defaultX0, 10]
+    else if (!(dx[1] >= dx[0])) x = live && xChannel === 't' ? liveTimeWindow(0) : [0, 1]
+    else if (!live) {
+      // Points/curves alone get breathing room.
+      const pad = (dx[1] - dx[0]) * 0.08 || 1
+      x = niceDomain(dx[0] - pad, dx[1] + pad, tickCount.x)
+    } else if (xChannel !== 't') x = holdRange(prev?.x ?? null, dx[0], dx[1], tickCount.x)
+    else {
+      const kept = prev?.x && lastT >= prev.x[0] && lastT <= prev.x[1] ? prev.x : null
+      const rerun = !!prev && lastT < prev.lastT
+      if (same && !prev && fit) x = niceDomain(dx[0], dx[1], tickCount.x) // Fit pressed
+      else if (kept && (!rerun || kept[1] <= 5)) x = kept
+      else x = liveTimeWindow(lastT)
+      x = [Math.min(x[0], ex[0]), Math.max(x[1], ex[1])]
+    }
+    if (live) held.current = { key, fit, x: rows.length ? x : null, ys: nextY, lastT }
+
+    const bounded = (d: Domain): Domain => {
+      const out: Domain = [yMinP ?? d[0], yMaxP ?? d[1]]
+      return out[1] > out[0] ? out : [out[0] - 1, out[0] + 1]
+    }
+    for (const k in ys) ys[k] = bounded(ys[k])
+    y = bounded(y)
+    return { x: [xMinP ?? x[0], xMaxP ?? x[1]], y, ys }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, extras, hidden, autoY, xMinP, xMaxP, yMinP, yMaxP, xChannel, defaultX0, tickCount.x, tickCount.y, panels.map((p) => p.key).join(',')])
+  }, [rows, extras, fit, autoY, xMinP, xMaxP, yMinP, yMaxP, xChannel, defaultX0, tickCount.x, tickCount.y, panelKeys])
   const win = vp ?? homeView
   const xt = niceTicks(win.x[0], win.x[1], tickCount.x)
   const yt = niceTicks(win.y[0], win.y[1], tickCount.y)
@@ -654,7 +689,7 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
   }
   const resetView = () => {
     goal.current = null
-    sticky.current = null
+    setFit({ hidden })
     setZoomed(false)
     animate(true)
   }
@@ -726,11 +761,37 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
     setMoving(false) // settles → full-quality resample
   }
   const useStacked = stacked && panels.length > 1
+  const lastShown = panels.reduce((n, p, i) => (hidden.has(p.key) ? n : i), -1)
+  /** Short minis only have room for the ends and the middle. */
+  const miniTicks = (d: Domain) => [d[0], (d[0] + d[1]) / 2, d[1]]
+
+  // ── Words around the plot ── axis titles with units, and a legend that
+  // carries each live series' current value.
+  const withUnit = (p: { name: string; unit: string }) => (p.unit ? `${p.name} (${p.unit})` : p.name)
+  const xInfo = live ? channelInfo(xChannel) : { name: xChannel, unit: '' }
+  const xTitle = withUnit(xInfo)
+  const one = (vals: string[]) => (new Set(vals).size === 1 ? vals[0] : '')
+  const yTitle =
+    live && formulas.length === 0 && extras.length === 0 ? one(panels.map(withUnit)) || one(panels.map((p) => p.unit)) : ''
+  const last = live ? rows[rows.length - 1] : undefined
+  // While selected, the formula bar below already lists the typed entries.
+  const legend = [
+    ...panels.map((p) => ({ ...p, typed: p.formula })),
+    ...extras.map((e, i) => ({ key: e.key, name: e.name, unit: '', color: extraColor(i), typed: e.key.startsWith('e') })),
+  ].filter((l) => !(selected && l.typed))
+  const tools: { label: string; hint: string; on: boolean; param: string; value: string; show: boolean }[] = [
+    { label: 'Separate charts', hint: 'One chart per series, each with its own scale', on: stacked, param: 'stacked', value: '1', show: view === '2d' && panels.length > 1 },
+    { label: 'Table of values', hint: 'The plotted numbers as rows', on: dataView, param: 'dataView', value: '1', show: hasPlot && view === '2d' },
+    { label: 'Measurements', hint: 'Average, RMS, peak to peak, frequency', on: measuring, param: 'measure', value: '1', show: panels.length > 0 },
+    { label: 'Slope at a point', hint: 'Hover to draw the tangent (derivative)', on: deriv, param: 'deriv', value: '1', show: panels.length > 0 },
+    { label: 'Area under the curve', hint: 'Shade it and show its value (integral)', on: integ, param: 'integ', value: '1', show: panels.length > 0 },
+    { label: 'Measure area to the y-axis', hint: 'Instead of down to the x-axis', on: integAxis === 'y', param: 'integAxis', value: 'y', show: integ },
+    { label: '3D path', hint: 'First three series as X, Y and Z', on: view === '3d', param: 'view', value: '3d', show: panels.length >= 3 },
+  ].filter((t) => t.show)
 
   // ── Data view (graph → table) ── the plotted values as rows: live series
   // thinned to ~40 samples, formulas read at round x steps, points / table
   // rows at their own x. Same numbers the chart draws.
-  const dataView = getString(object, 'dataView') === '1'
   const dataCols = [
     ...panels.map((p, i) => ({ key: p.key, name: p.formula ? formulas[i - series.length].expr : p.name, color: p.color })),
     ...extras.map((x, i) => ({ key: x.key, name: x.name, color: extraColor(i) })),
@@ -792,8 +853,8 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
   // box; integA/integB override either end.
   const dataMinX = rows.length ? Math.min(...rows.map((r) => r[xChannel])) : 0
   const dataMaxX = rows.length ? Math.max(...rows.map((r) => r[xChannel])) : 1
-  const intA = bound(getString(object, 'integA'), scope) ?? xMin ?? dataMinX
-  const intB = bound(getString(object, 'integB'), scope) ?? xMax ?? dataMaxX
+  const intA = bound(getString(object, 'integA'), scope) ?? Math.max(win.x[0], dataMinX)
+  const intB = bound(getString(object, 'integB'), scope) ?? Math.min(win.x[1], dataMaxX)
 
   const integrals = useMemo(
     () =>
@@ -827,8 +888,11 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
   const tooltipProps = {
     isAnimationActive: false,
     cursor: { stroke: 'var(--ring)', strokeWidth: 1, strokeDasharray: '3 3' },
-    labelFormatter: (v: number | string) => `${xChannel} = ${Number(v).toFixed(3)}`,
-    formatter: (value: number | string) => Number(value).toPrecision(4),
+    labelFormatter: (v: number | string) => `${xInfo.name} = ${Number(v).toFixed(2)}${xInfo.unit && ` ${xInfo.unit}`}`,
+    formatter: (value: number | string, name: string) => {
+      const unit = panels.find((p) => p.name === name)?.unit
+      return [`${fmtNum(Number(value))}${unit ? ` ${unit}` : ''}`, name] as [string, string]
+    },
     contentStyle: {
       background: 'var(--card)',
       border: '1px solid var(--border)',
@@ -846,161 +910,113 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
         <ProbeButtons pageId={pageId} object={object} />
         <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold tracking-wide text-muted-foreground">
           {[...panels, ...extras].map((p) => p.name).join(', ') || 'Graph'}
-          {hasPlot ? ` vs ${xChannel}` : ''}
+          {hasPlot ? (live ? ` over ${xInfo.name}` : ` vs ${xInfo.name}`) : ''}
         </span>
-        {zoomed && (
+        {hasPlot && view === '2d' && !dataView && (
           <button
             type="button"
-            aria-label="Reset view"
-            title="Reset zoom & pan (or double-click the chart)"
-            className="rounded p-0.5 text-[var(--accent-blue)]"
+            title="Fit the frame to the data (or double-click the chart)"
+            className={`flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10.5px] font-semibold hover:bg-accent ${
+              zoomed ? 'text-[var(--accent-blue)]' : 'text-muted-foreground hover:text-foreground'
+            }`}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={resetView}
           >
-            <Maximize className="h-3.5 w-3.5" />
+            <Maximize className="h-3 w-3" aria-hidden /> Fit
           </button>
         )}
-        {hasPlot && view === '2d' && (
-          <button
-            type="button"
-            aria-label={dataView ? 'Show chart' : 'Show values as a table'}
-            aria-pressed={dataView}
-            title={dataView ? 'Back to the chart' : 'Data view — the plotted values as a table'}
-            className={
-              dataView
-                ? 'rounded p-0.5 text-[var(--accent-blue)]'
-                : 'rounded p-0.5 text-muted-foreground hover:text-foreground'
-            }
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => setStringParam(pageId, object.id, 'dataView', dataView ? '' : '1')}
-          >
-            <Table2 className="h-3.5 w-3.5" />
-          </button>
-        )}
-        {panels.length > 0 && (
-          <button
-            type="button"
-            aria-label={measuring ? 'Hide measurements' : 'Show measurements (RMS, avg, peak, frequency)'}
-            aria-pressed={measuring}
-            title={measuring ? 'Hide measurements' : 'Oscilloscope readouts for the first series'}
-            className={
-              measuring
-                ? 'rounded p-0.5 text-[var(--accent-amber)]'
-                : 'rounded p-0.5 text-muted-foreground hover:text-foreground'
-            }
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => setStringParam(pageId, object.id, 'measure', measuring ? '' : '1')}
-          >
-            <Activity className="h-3.5 w-3.5" />
-          </button>
-        )}
-        {panels.length > 0 && (
-          <button
-            type="button"
-            aria-label={deriv ? 'Hide tangent' : 'Show tangent on hover (derivative)'}
-            aria-pressed={deriv}
-            title={deriv ? 'Derivative: off' : 'Derivative — hover to see the tangent and its slope'}
-            className={
-              deriv
-                ? 'rounded p-0.5 text-[var(--accent-mint)]'
-                : 'rounded p-0.5 text-muted-foreground hover:text-foreground'
-            }
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => setStringParam(pageId, object.id, 'deriv', deriv ? '' : '1')}
-          >
-            <TrendingUp className="h-3.5 w-3.5" />
-          </button>
-        )}
-        {panels.length > 0 && (
-          <button
-            type="button"
-            aria-label={integ ? 'Hide area' : 'Shade the area under the curve (integral)'}
-            aria-pressed={integ}
-            title={integ ? 'Integral: off' : 'Integral — shade the region and show its value'}
-            className={
-              integ
-                ? 'rounded p-0.5 text-[var(--accent-violet)]'
-                : 'rounded p-0.5 text-muted-foreground hover:text-foreground'
-            }
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => setStringParam(pageId, object.id, 'integ', integ ? '' : '1')}
-          >
-            <Sigma className="h-3.5 w-3.5" />
-          </button>
-        )}
-        {integ && (
-          <button
-            type="button"
-            aria-label={`Integrate to the ${integAxis}-axis`}
-            title={`Integrating to the ${integAxis}-axis — click to swap`}
-            className="rounded px-1 font-mono text-[10px] text-[var(--accent-violet)]"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={() =>
-              setStringParam(pageId, object.id, 'integAxis', integAxis === 'x' ? 'y' : 'x')
-            }
-          >
-            d{integAxis}
-          </button>
-        )}
-        {view === '2d' && panels.length > 1 && (
-          <button
-            type="button"
-            aria-label={stacked ? 'Combine into one chart' : 'Split into stacked charts'}
-            aria-pressed={stacked}
-            title={stacked ? 'Combined view' : 'Stacked view — one mini chart per series'}
-            className={
-              stacked
-                ? 'rounded p-0.5 text-[var(--accent-blue)]'
-                : 'rounded p-0.5 text-muted-foreground hover:text-foreground'
-            }
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => setStringParam(pageId, object.id, 'stacked', stacked ? '' : '1')}
-          >
-            <Layers className="h-3.5 w-3.5" />
-          </button>
-        )}
-        {panels.length >= 3 && (
-          <button
-            type="button"
-            aria-label={view === '3d' ? 'Switch to 2D chart' : 'Switch to 3D trajectory view'}
-            aria-pressed={view === '3d'}
-            title={
-              view === '3d'
-                ? '3D view — first 3 series/formulas plotted as X/Y/Z'
-                : 'Plot the first 3 series/formulas as a 3D trajectory'
-            }
-            className={
-              view === '3d'
-                ? 'rounded p-0.5 text-[var(--accent-blue)]'
-                : 'rounded p-0.5 text-muted-foreground hover:text-foreground'
-            }
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => setStringParam(pageId, object.id, 'view', view === '3d' ? '' : '3d')}
-          >
-            <Box className="h-3.5 w-3.5" />
-          </button>
+        {tools.length > 0 && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                className={`flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10.5px] font-semibold hover:bg-accent ${
+                  tools.some((t) => t.on) ? 'text-[var(--accent-blue)]' : 'text-muted-foreground hover:text-foreground'
+                }`}
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <SlidersHorizontal className="h-3 w-3" aria-hidden /> Tools
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-64" onPointerDown={(e) => e.stopPropagation()}>
+              {tools.map((t) => (
+                <DropdownMenuCheckboxItem
+                  key={t.param}
+                  checked={t.on}
+                  onCheckedChange={(on) => setStringParam(pageId, object.id, t.param, on ? t.value : '')}
+                >
+                  <span>
+                    <span className="block text-[12px] font-medium">{t.label}</span>
+                    <span className="block text-[10.5px] text-muted-foreground">{t.hint}</span>
+                  </span>
+                </DropdownMenuCheckboxItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
       </div>
+      {hasPlot && view === '2d' && !dataView && legend.length > 0 && (
+        <div
+          className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 pt-1.5 text-[10.5px]"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {legend.map((l) => (
+            <button
+              key={l.key}
+              type="button"
+              aria-pressed={!hidden.has(l.key)}
+              title={hidden.has(l.key) ? `Show ${l.name}` : `Hide ${l.name}`}
+              className="flex items-center gap-1.5"
+              style={{ opacity: hidden.has(l.key) ? 0.4 : 1 }}
+              onClick={() => toggleHidden(l.key)}
+            >
+              <span className="h-[3px] w-3 rounded-full" style={{ background: l.color }} aria-hidden />
+              <span className="text-muted-foreground">{l.name}</span>
+              {last && Number.isFinite(last[l.key]) && (
+                <span className="font-semibold tabular-nums">
+                  {fmtNum(last[l.key])}
+                  {l.unit && ` ${l.unit}`}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
       {stats && (
         <div
-          className="grid grid-cols-5 gap-1 border-b border-border/60 bg-accent/30 px-2 py-1 font-mono text-[9.5px] text-muted-foreground"
-          aria-label="Channel measurements"
+          className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 border-y border-border/60 bg-accent/30 px-3 py-1 text-[10px] text-muted-foreground"
+          aria-label={`Measurements of ${panels[0].name}`}
         >
-          <span>RMS {fmtMeas(stats.rms)}</span>
-          <span>Avg {fmtMeas(stats.mean)}</span>
-          <span>Pk-Pk {fmtMeas(stats.pp)}</span>
-          <span>Freq {fmtMeas(stats.freq)}</span>
-          <span>T {fmtMeas(stats.period)}</span>
+          {panels.length > 1 && <span className="font-semibold">{panels[0].name}:</span>}
+          {(
+            [
+              ['Average', stats.mean, panels[0].unit],
+              ['RMS', stats.rms, panels[0].unit],
+              ['Peak to peak', stats.pp, panels[0].unit],
+              // cycles per second only means something against time
+              ...(live && xChannel === 't' && stats.freq > 0
+                ? [['Frequency', stats.freq, 'Hz'] as const, ['Period', stats.period, 's'] as const]
+                : []),
+            ] as const
+          ).map(([label, v, unit]) => (
+            <span key={label}>
+              {label}{' '}
+              <span className="font-semibold tabular-nums text-foreground">
+                {fmtMeas(v)}
+                {unit && ` ${unit}`}
+              </span>
+            </span>
+          ))}
         </div>
       )}
       {deriv && view === '2d' && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-border/60 bg-accent/20 px-2 py-1 font-mono text-[9.5px]">
           {hoverX === null ? (
-            <span className="text-muted-foreground">Hover the chart to place the tangent…</span>
+            <span className="text-muted-foreground">Hover the chart to see the slope at that point</span>
           ) : (
             slopes.map((sl) => (
               <span key={sl.key} style={{ color: sl.color }}>
-                d{sl.name}/d{xChannel} = {fmtMeas(sl.slope)}
+                Slope of {sl.name} = {fmtMeas(sl.slope)}
                 {sl.expr ? <span className="opacity-70"> · {sl.expr}</span> : null}
               </span>
             ))
@@ -1010,7 +1026,7 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
       {integ && view === '2d' && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-border/60 bg-accent/20 px-2 py-1 font-mono text-[9.5px]">
           <span className="text-muted-foreground">
-            ∫ over {fmtMeas(intA)}…{fmtMeas(intB)} d{integAxis}
+            Area from {xInfo.name} {fmtMeas(intA)} to {fmtMeas(intB)}{integAxis === 'y' ? ', to the y-axis' : ''}
           </span>
           {integrals.map((it) => (
             <span key={it.key} style={{ color: it.color }}>
@@ -1042,40 +1058,37 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
         // synced tooltip cursor so values line up vertically for comparison.
         <div className="flex min-h-0 flex-1 flex-col p-1 text-[10px]" onPointerDown={(e) => e.stopPropagation()}>
           {panels.map((p, i) => (
-            <div key={p.key} className="relative min-h-0 flex-1">
-              <span
-                className="absolute right-2 top-0 z-10 font-mono text-[9.5px] font-semibold"
-                style={{ color: p.color }}
-              >
-                {p.name}
-              </span>
+            <div key={p.key} className={hidden.has(p.key) ? 'hidden' : 'relative min-h-0 flex-1'}>
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={rows} syncId={`graph-${object.id}`} margin={{ top: 8, right: 12, bottom: 0, left: -14 }}>
+                <LineChart data={rows} syncId={`graph-${object.id}`} margin={{ top: 8, right: 14, bottom: 0, left: 0 }}>
                   <CartesianGrid stroke="var(--border)" strokeOpacity={0.5} vertical={false} />
                   <XAxis
                     dataKey={xChannel}
                     type="number"
-                    domain={[xMin ?? 'dataMin', xMax ?? 'dataMax']}
+                    domain={win.x}
+                    ticks={xt.ticks}
+                    interval={0}
+                    tickFormatter={(v: number) => fmtTick(v, xt.step)}
                     allowDataOverflow
                     stroke="var(--muted-foreground)"
                     tickLine={false}
                     axisLine={false}
                     fontSize={9}
-                    tick={i === panels.length - 1}
-                    height={i === panels.length - 1 ? 22 : 4}
+                    tick={i === lastShown}
+                    height={i === lastShown ? 32 : 4}
+                    label={i === lastShown ? { value: xTitle, position: 'insideBottom', offset: 2, fontSize: 10, fill: 'var(--muted-foreground)' } : undefined}
                   />
                   <YAxis
                     type="number"
-                    domain={yDomain}
+                    domain={homeView.ys[p.key]}
+                    ticks={miniTicks(homeView.ys[p.key])}
+                    label={p.unit ? { value: p.unit, angle: -90, position: 'insideLeft', offset: 4, fontSize: 9, fill: 'var(--muted-foreground)' } : undefined}
                     allowDataOverflow
                     stroke="var(--muted-foreground)"
                     tickLine={false}
                     axisLine={false}
                     fontSize={9}
                     width={46}
-                    // Short minis (3+ stacked) cull recharts' default 5 ticks
-                    // down to nothing — 3 ticks with the ends pinned always fit.
-                    tickCount={3}
                     interval="preserveStartEnd"
                   />
                   <Tooltip {...tooltipProps} />
@@ -1118,7 +1131,7 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
           <ResponsiveContainer width="100%" height="100%">
             <LineChart
               data={rows}
-              margin={{ top: 8, right: 12, bottom: 0, left: -14 }}
+              margin={{ top: 8, right: 14, bottom: 0, left: 0 }}
               onMouseMove={(st: { activeLabel?: string | number }) => {
                 if (!deriv) return
                 const v = Number(st?.activeLabel)
@@ -1140,7 +1153,8 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
                 tickLine={false}
                 axisLine={{ stroke: 'var(--border)' }}
                 fontSize={10}
-                label={{ value: `${xChannel} →`, position: 'insideBottomRight', offset: -2, fontSize: 10, fill: 'var(--muted-foreground)' }}
+                height={34}
+                label={{ value: xTitle, position: 'insideBottom', offset: 2, fontSize: 10.5, fill: 'var(--muted-foreground)' }}
               />
               <YAxis
                 type="number"
@@ -1153,7 +1167,12 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
                 tickLine={false}
                 axisLine={{ stroke: 'var(--border)' }}
                 fontSize={10}
-                width={46}
+                width={yTitle ? 52 : 40}
+                label={
+                  yTitle
+                    ? { value: yTitle, angle: -90, position: 'insideLeft', offset: 6, fontSize: 10.5, fill: 'var(--muted-foreground)', style: { textAnchor: 'middle' } }
+                    : undefined
+                }
               />
               {/* The axes through the origin — the one thing you look for first. */}
               {win.x[0] < 0 && win.x[1] > 0 && (
@@ -1163,11 +1182,6 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
                 <ReferenceLine y={0} stroke="var(--foreground)" strokeOpacity={0.5} strokeWidth={1.25} />
               )}
               <Tooltip {...tooltipProps} active={moving ? false : undefined} />
-              <Legend
-                wrapperStyle={{ fontSize: 10.5, cursor: 'pointer' }}
-                iconSize={8}
-                onClick={(it: { dataKey?: unknown }) => toggleHidden(String(it.dataKey))}
-              />
               {refYs.map((v, i) => (
                 <ReferenceLine
                   key={`ry${i}`}
@@ -1236,6 +1250,13 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
                   hide={hidden.has(x.key)}
                 />
               ))}
+              {/* Where the run is now. */}
+              {last &&
+                panels.map((p) =>
+                  hidden.has(p.key) || !Number.isFinite(last[p.key]) || !Number.isFinite(last[xChannel]) ? null : (
+                    <ReferenceDot key={`now-${p.key}`} x={last[xChannel]} y={last[p.key]} r={4} fill={p.color} stroke="var(--card)" strokeWidth={2} />
+                  )
+                )}
               <Customized
                 component={(cp: object) => (
                   <ScaleProbe {...cp} onScales={(x, y) => (scales.current = { x, y })} />
@@ -1261,20 +1282,6 @@ export function GraphObject({ pageId, object, selected }: ObjectRendererProps) {
               )}
             </LineChart>
           </ResponsiveContainer>
-          {/* The total sits in the middle of the shaded region, where it reads. */}
-          {integ && integrals.length > 0 && (
-            <div className="pointer-events-none absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-0.5">
-              {integrals.map((it) => (
-                <span
-                  key={it.key}
-                  className="rounded-md border border-border bg-card/90 px-1.5 py-0.5 font-mono text-[11px] font-bold shadow-sm"
-                  style={{ color: it.color }}
-                >
-                  ∫ {it.name} = {fmtMeas(it.value)}
-                </span>
-              ))}
-            </div>
-          )}
         </div>
       ) : (
         <div className="flex flex-1 items-center justify-center p-4 text-center text-[12px] text-muted-foreground">

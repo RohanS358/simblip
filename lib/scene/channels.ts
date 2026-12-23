@@ -111,3 +111,10 @@ export const CHANNEL_LABELS: Record<string, string> = {
   level: 'logic level (0/1)',
   value: 'value',
 }
+
+/** "vx" → { name: 'x velocity', unit: 'cm/s' }; an unknown channel keeps its own name. */
+export function channelInfo(channel: string): { name: string; unit: string } {
+  if (channel === 't') return { name: 'time', unit: 's' }
+  const m = (CHANNEL_LABELS[channel] ?? channel).match(/^(.*?)(?: \((\D[^)]*)\))?$/)
+  return { name: m?.[1] ?? channel, unit: m?.[2] ?? '' }
+}

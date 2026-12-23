@@ -205,6 +205,38 @@ export function niceDomain(lo: number, hi: number, count: number): [number, numb
   return [Math.floor(lo / step + 1e-9) * step, Math.ceil(hi / step - 1e-9) * step]
 }
 
+// ── Live frames ─────────────────────────────────────────────────────────────
+// A live graph must read as a fixed sheet of paper the trace is drawn on. So
+// the frame only ever changes in a few big steps, never with each sample.
+
+/** Time axis for a run that has reached `t`: 5 → 10 → 20 → 40 s sheets, then a
+ *  40 s sheet that turns half a page at a time (the bus keeps ~40 s). */
+export function liveTimeWindow(t: number): [number, number] {
+  for (const w of [5, 10, 20, 40]) if (t <= w) return [0, w]
+  const start = (Math.ceil(t / 20) - 2) * 20
+  return [start, start + 40]
+}
+
+/** Value range for live data. Data inside `prev` leaves it untouched; data
+ *  outside grows that side with half a span to spare, so growth is rare. */
+export function holdRange(prev: [number, number] | null, lo: number, hi: number, count: number): [number, number] {
+  if (prev && lo >= prev[0] && hi <= prev[1]) return prev
+  if (prev) {
+    const a = Math.min(lo, prev[0])
+    const b = Math.max(hi, prev[1])
+    const room = (b - a) * 0.5
+    return niceDomain(lo < prev[0] ? a - room : a, hi > prev[1] ? b + room : b, count)
+  }
+  const big = Math.max(Math.abs(lo), Math.abs(hi))
+  // A steady value (give or take float noise) sits mid-frame, not on noise.
+  if (hi - lo <= big * 1e-6) return big < 1e-9 ? [-1, 1] : niceDomain(Math.min(0, 2 * lo), Math.max(0, 2 * hi), count)
+  const pad = (hi - lo) * 0.06
+  // Keep zero on the sheet when it is near, and don't pad past it.
+  const a = lo >= 0 && lo < hi / 2 ? 0 : lo - pad
+  const b = hi <= 0 && hi > lo / 2 ? 0 : hi + pad
+  return niceDomain(a, b, count)
+}
+
 /** Tick label with exactly the decimals the step needs (0.1, not 0.1000000004). */
 export function fmtTick(v: number, step: number): string {
   if (v === 0) return '0'

@@ -27,6 +27,10 @@ Graph object (React) ◀── throttled reads ≤ 15 Hz ── requestAnimation
 
 ## UX rules
 
+- **The frame holds still.** Time moves in 5 → 10 → 20 → 40 s sheets (`liveTimeWindow`) and the
+  value range grows only when data leaves it, with room to spare (`holdRange`, both in
+  `lib/formula/plot-sample.ts`). A rerun and hiding a series keep the frame; **Fit** refits it.
+
 - Graphs bind to a simulation via the Inspector (source dropdown lists page simulations).
 - Multiple series per graph; colors come from the chart token palette.
 - Pause/clear follow the source simulation's controls.
@@ -34,7 +38,7 @@ Graph object (React) ◀── throttled reads ≤ 15 Hz ── requestAnimation
 
 ## 3D view
 
-Toggled per-graph via the `view` param (`'2d' | '3d'`, header cube icon, `components/objects/graph.tsx`).
+Toggled per-graph via the `view` param (`'2d' | '3d'`, header **Tools → 3D path**, `components/objects/graph.tsx`).
 Appears once 3 or more series/formulas are bound. Renders in `components/objects/graph-3d.tsx`.
 
 - **Data model**: no new binding UI — the first three entries of the existing `panels` array
