@@ -13,14 +13,17 @@ const S = (topic: string, about: RegExp, lines: string): Sheet => ({ topic, abou
 export const SHEETS: Sheet[] = [
   // ── Circuits ──────────────────────────────────────────────────────────────
   S('Mesh analysis', /\bmesh(?:es)?\b|loop current/i, `
-solve R1*I1 + Rs*(I1 - I2) = V1, R2*I2 + Rs*(I2 - I1) = -V2 : clockwise mesh currents, Rs is the shared resistor, V2 opposes I2 : A
+solve R1*I1 + Rs*(I1 - I2) = V1, R2*I2 + Rs*(I2 - I1) = -V2 for I1, I2 : clockwise mesh currents, R1 V1 only in the left mesh, R2 V2 only in the right, Rs shared, V2 opposes I2 : A
 Is = I1 - I2 : current in the shared resistor : A`),
   S('Nodal analysis', /\bnod(?:e|es|al)\b|\bmillman/i, `
-solve (Va - V1)/R1 + (Va - V2)/R2 + Va/R3 = 0 : node voltage, the currents leaving the node add to zero : V
-I1 = (V1 - Va)/R1 : current from source 1 into the node : A`),
+solve (Va - V1)/R1 + (Va - V2)/R2 + Va/R3 = 0 for Va : node voltage, V1 feeds the node through R1, V2 through R2, R3 goes to ground : V
+I1 = (V1 - Va)/R1 : current in R1 : A
+I2 = (V2 - Va)/R2 : current in R2 : A
+I3 = Va/R3 : current in R3 : A`),
   S('Bridge circuit', /\bbridge\b(?![\s\S]*\b(?:rectif|wien|concrete|girder))|galvanometer|wheatstone/i, `
-solve (Va - V)/R1 + Va/R2 + (Va - Vb)/Rg = 0, (Vb - V)/R3 + Vb/R4 + (Vb - Va)/Rg = 0 : midpoint voltages, R1 R3 on top, R2 R4 below : V
+solve (Va - V)/R1 + Va/R2 + (Va - Vb)/Rg = 0, (Vb - V)/R3 + Vb/R4 + (Vb - Va)/Rg = 0 for Va, Vb : midpoint voltages, left arm R1 over R2, right arm R3 over R4 : V
 Ig = (Va - Vb)/Rg : current in the branch between the midpoints : A
+Ib = (V - Va)/R1 + (V - Vb)/R3 : total battery current : A
 R4b = R2*R3/R1 : bottom right resistance that balances the bridge : ohm`),
   S('Thevenin and maximum power', /th[eé]venin|norton|maximum power transfer|open[- ]circuit voltage/i, `
 Vth = V*R2/(R1 + R2) : open circuit voltage across R2 : V
@@ -112,6 +115,7 @@ I1 = S/V1 : full-load primary current : A
 I2 = S/V2 : full-load secondary current : A
 phi = V2/(4.44*f*N2) : peak flux : Wb
 B = phi/A : peak flux density : T
+x = 1 : load as a fraction of full load, 1 at full load
 eta = x*S*pf/(x*S*pf + Pi + x^2*Pcu) : efficiency at fraction x of full load, Pi iron loss, Pcu full-load copper loss : %
 xm = sqrt(Pi/Pcu) : fraction of full load for maximum efficiency`),
   S('DC motor', /\b(?:dc|shunt|series) (?:shunt |series )?motor|back e\.?m\.?f/i, `
@@ -127,16 +131,22 @@ Eg = phi*Z*N*p/(60*A) : generated emf, p poles, A parallel paths (A = p for lap,
 V = Eg - Ia*Ra : terminal voltage : V
 Pg = Eg*Ia : electromagnetic power : W
 T = Pg/(2*pi*N/60) : torque : N*m`),
-  S('Induction motor', /induction motor/i, `
+  S('Induction motor, output known', /induction motor[\s\S]*(?:delivers|develops|output)/i, `
 Ns = 120*f/p : synchronous speed, p poles : rpm
-s = (Ns - N)/Ns : slip
+s = (Ns - N)/Ns : slip : %
+fr = s*f : rotor frequency : Hz
+Pm = Pout + Pfw : gross mechanical power, Pfw friction and windage : W
+Pg = Pm/(1 - s) : air-gap power : W
+Pcu = s*Pg : rotor copper loss : W
+T = Pout/(2*pi*N/60) : shaft torque : N*m`),
+  S('Induction motor, input known', /induction motor/i, `
+Ns = 120*f/p : synchronous speed, p poles : rpm
 N = Ns*(1 - s) : rotor speed : rpm
 fr = s*f : rotor frequency : Hz
-Pg = Pin - Pstator : air-gap power from the input : W
-Pm = Pout + Pfw : gross mechanical power from the output, Pfw friction and windage : W
-Pg = Pm/(1 - s) : air-gap power from the mechanical power : W
+Pg = Pin - Ps : air-gap power, Ps stator losses : W
 Pcu = s*Pg : rotor copper loss : W
-Pout = Pg*(1 - s) - Pfw : shaft power : W
+Pm = Pg - Pcu : gross mechanical power : W
+Pout = Pm - Pfw : shaft power, Pfw friction and windage : W
 T = Pout/(2*pi*N/60) : shaft torque : N*m
 eta = Pout/Pin : efficiency : %`),
   S('Synchronous machine', /synchronous (?:motor|generator|machine)|alternator/i, `
@@ -167,7 +177,7 @@ Av = -gm*Ro : voltage gain, emitter bypassed
 Vo = abs(Av)*Vin : output amplitude : V`),
   S('MOSFET bias', /mosfet[\s\S]*(?:bias|vgs|drain current|K\b)/i, `
 VG = VDD*R2/(R1 + R2) : gate voltage : V
-solve ID = K*(VG - ID*RS - Vt)^2 : drain current in saturation, take the root with VGS > Vt : A
+solve ID = K*(VG - ID*RS - Vt)^2 for ID : drain current in saturation, take the root with VGS > Vt : A
 VGS = VG - ID*RS : gate-source voltage : V
 VDS = VDD - ID*(RD + RS) : drain-source voltage : V`),
   S('Zener regulator', /zener/i, `
@@ -276,10 +286,12 @@ Pa = P1 + P2 : total thrust : N
 y = (P1*H/3 + P2*H/2)/Pa : height of the thrust above the base : m`),
   S('Triangular truss', /truss/i, `
 RA = W/2 : reaction, load at the apex of a symmetric truss : N
-Fs = RA/sin(th) : force in a sloping member, compression, th from the horizontal : N
+th = 60 deg : slope of the members, 60 deg when equilateral
+Fs = RA/sin(th) : force in a sloping member, compression : N
 Fb = RA/tan(th) : force in the bottom member, tension : N
-s = F/A : stress : Pa
-dl = F*L/(A*E) : change in length : m`),
+ss = Fs/A : stress in a sloping member : Pa
+sb = Fb/A : stress in the bottom member : Pa
+dl = Fb*L/(A*E) : extension of the bottom member : m`),
   // ── Dynamics ──────────────────────────────────────────────────────────────
   S('Block on an incline with a hanging mass', /(?:incline|slope|ramp)[\s\S]*(?:pulley|hanging)|(?:pulley|hanging)[\s\S]*(?:incline|slope|ramp)/i, `
 a = (m2*g - m1*g*sin(th) - mu*m1*g*cos(th))/(m1 + m2) : acceleration, m2 hangs, m1 on the slope : m/s2
@@ -316,7 +328,8 @@ z = c/cc : damping ratio
 wd = wn*sqrt(1 - z^2) : damped natural frequency : rad/s
 dl = 2*pi*z/sqrt(1 - z^2) : logarithmic decrement`),
   S('Impact and momentum', /collid|collision|lock together|impact lasts|momentum/i, `
-v = (m1*u1 + m2*u2)/(m1 + m2) : common velocity after they lock, opposite direction is negative : m/s
+note Take the first direction as positive: a body moving the other way has a negative velocity, so given u2 = -5 m/s, not 5.
+v = (m1*u1 + m2*u2)/(m1 + m2) : common velocity after they lock : m/s
 dE = 0.5*m1*u1^2 + 0.5*m2*u2^2 - 0.5*(m1 + m2)*v^2 : kinetic energy lost : J
 F = m1*(u1 - v)/t : average force during the impact : N`),
   S('Rotation of a rigid body', /flywheel|radius of gyration|angular acceleration/i, `
@@ -423,8 +436,10 @@ dj = sqrt(4*Q/(pi*Vj)) : jet diameter : m
 P = eta*1000*g*Q*H : shaft power : W`),
   S('Force on a submerged surface', /\bgate\b[\s\S]*(?:water|submerged)|hydrostatic|centre of pressure/i, `
 hc = h0 + b/2 : depth of the centroid, top edge at depth h0, height b : m
+A = b*bw : area, height b, width bw : m2
 F = rg*hc*A : force, rg = 9810 N/m3 for water : N
-hp = hc + Ig/(A*hc) : centre of pressure, Ig = width*b^3/12 : m
+Ig = bw*b^3/12 : second moment of area : m4
+hp = hc + Ig/(A*hc) : centre of pressure : m
 M = F*(hp - h0) : moment about the top edge : N*m`),
   // ── Control, communication, waves, fields ─────────────────────────────────
   S('Stability by Routh-Hurwitz', /routh|range of k/i, `
@@ -491,6 +506,7 @@ T = 2*pi*m/(q*B) : period : s
 f = 1/T : cyclotron frequency : Hz
 KE = 0.5*m*v^2/1.6e-19 : kinetic energy : eV`),
   S('Refraction through a slab', /refract|critical angle|glass slab|snell/i, `
+n1 = 1 : index of the first medium, 1 for air
 th2 = asin(sin(th1)*n1/n2) : angle of refraction : deg
 v = 3e8/n2 : speed of light in the medium : m/s
 s = t*sin(th1 - th2)/cos(th2) : sideways shift, thickness t : m

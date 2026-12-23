@@ -52,7 +52,7 @@ U = 0.5*F*dl : strain energy : J
 
 PROBLEM
 A steel rod 25 mm in diameter and 1.5 m long carries a pull of 40 kN. E = 210 GPa. Find the stress, the extension and the strain energy, and say whether it yields at 250 MPa.
-VALUES: 25 mm, 1.5 m, 40 kN, 210 GPa, 250 MPa` },
+VALUES: 25 mm (steel rod), 1.5 m (steel rod diameter), 40 kN (long carries pull), 210 GPa (E), 250 MPa (whether yields)` },
   { role: 'assistant', content: `given d = 25 mm
 given L = 1.5 m
 given F = 40 kN
@@ -69,13 +69,13 @@ answer s, dl, U` },
 /** The names a sheet uses without working them out: the values the problem has to supply. */
 const needs = (lines: string): string[] => {
   const steps = lines.split('\n').filter((l) => !l.startsWith('note')).map((l) => l.split(' : ')[0])
-  const made = new Set(steps.filter((l) => !l.startsWith('solve ')).map((l) => l.split(' = ')[0]))
-  return [...new Set(steps.flatMap((l) => (l.startsWith('solve ') ? [] : symbolsIn(l.split(' = ').slice(1).join(' ')))))].filter((n) => !made.has(n) && n !== 'pi' && n !== 'g')
+  const made = new Set(steps.flatMap((l) => (l.startsWith('solve ') ? (l.split(' for ')[1] ?? '').split(', ') : [l.split(' = ')[0]])))
+  return [...new Set(steps.flatMap((l) => symbolsIn(l.startsWith('solve ') ? l.slice(6).split(' for ')[0] : l.split(' = ').slice(1).join(' '))))].filter((n) => !made.has(n) && n !== 'pi' && n !== 'g')
 }
 
 export function workedPrompt(question: string): { system: string; prior: typeof EXAMPLE; user: string } {
   const sheet = sheetFor(question).map((s) => `# ${s.topic}\n${s.lines}${needs(s.lines).length ? `\n(needs ${needs(s.lines).join(', ')})` : ''}`).join('\n')
-  const values = valuesIn(question).map((v) => v.text).join(', ')
+  const values = valuesIn(question).map((v) => (v.near ? `${v.text} (${v.near})` : v.text)).join(', ')
   return { system: WORKED_SYSTEM, prior: EXAMPLE, user: `${sheet ? `FORMULA SHEET\n${sheet}\n\n` : ''}PROBLEM\n${question}${values ? `\nVALUES: ${values}` : ''}` }
 }
 
@@ -83,17 +83,19 @@ export const repairWorked = (ask: string, program: string, faults: string[]): st
   `${ask}\n\nA FIRST TRY\n${program.trim()}\n\nWHAT IS WRONG WITH IT\n${faults.slice(0, 6).map((f) => `- ${f}`).join('\n')}\n\nWrite the whole solution to the PROBLEM again, corrected, one line per step.`
 
 /** The numbers a problem gives, with their units. */
-export function valuesIn(q: string): { num: number; unit: string; text: string }[] {
-  const t = q.replace(/(\d),(?=\d{3})/g, '$1').replace(/(\d(?:\.\d+)?)\s*[×x*]\s*10\s*([⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+|\^\{?-?\d+\}?)/g, (_, a: string, e: string) => `${a}e${/^\^/.test(e) ? e.replace(/[\^{}]/g, '') : [...e].map((c) => (c === '⁻' ? '-' : '⁰¹²³⁴⁵⁶⁷⁸⁹'.indexOf(c))).join('')}`)
-  const out: { num: number; unit: string; text: string }[] = []
+export function valuesIn(q: string): { num: number; unit: string; text: string; near: string }[] {
+  const t = q.replace(/(\d),(?=\d{3})/g, '$1').replace(/\b(\d+) in (\d{2,})\b/g, (_, a: string, b: string) => String(Number(a) / Number(b))).replace(/\b(second|third|fourth|fifth)(?= (?:bright|dark|order|harmonic|fringe|mode))/gi, (w) => String({ second: 2, third: 3, fourth: 4, fifth: 5 }[w.toLowerCase()])).replace(/(\d(?:\.\d+)?)\s*[×x*]\s*10\s*([⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+|\^\{?-?\d+\}?)/g, (_, a: string, e: string) => `${a}e${/^\^/.test(e) ? e.replace(/[\^{}]/g, '') : [...e].map((c) => (c === '⁻' ? '-' : '⁰¹²³⁴⁵⁶⁷⁸⁹'.indexOf(c))).join('')}`)
+  const out: { num: number; unit: string; text: string; near: string }[] = []
   for (const m of t.matchAll(/(?<![\w.])([-−]?\d+(?:\.\d+)?(?:e-?\d+)?)(?:\s*-?\s*(%|°\s?C|°|[A-Za-zΩµμ]+[²³⁴]?(?:\s?[/·⋅*]\s?[A-Za-zΩµμ]+[²³⁴]?)*))?/g)) {
     const word = (m[2] ?? '').replace(/\s/g, ''), long = LONG_UNITS.find(([re]) => re.test(t.slice(m.index)))
     const unit = long ? long[1] : word && unitScale(word) !== null && !/^(?:a|at|in|h|T|C|A|S|K|B|b|g|m|s|l|L|min|bits?|year|years|day|rev)$/.test(word) ? word : /^[smAKTCSg]$/.test(word) && new RegExp(`^\\S+\\s${word}(?![\\w])`).test(t.slice(m.index)) ? word : /^(?:years?|bits?)$/.test(word) ? word : ''
     const num = Number(m[1].replace('−', '-'))
-    if (Number.isFinite(num)) out.push({ num, unit, text: `${m[1]}${unit ? (/^[%°]/.test(unit) ? unit : ` ${unit}`) : ''}` })
+const near = (t.slice(0, m.index).split(/[.;]\s/).at(-1)!.replace(/[-−]?\d[\w.]*/g, ' ').match(/[A-Za-zΑ-Ωα-ω]+/g) ?? []).filter((w) => !DULL.test(w)).slice(-3).join(' ')
+    if (Number.isFinite(num) && !out.some((v) => v.num === num && v.unit === unit)) out.push({ num, unit, near, text: `${m[1]}${unit ? (/^[%°]/.test(unit) ? unit : ` ${unit}`) : ''}` })
   }
   return out
 }
+const DULL = /^(?:an?|the|of|to|is|are|at|has|have|and|with|through|in|on|by|its|it|from|for|between|over|find|taking|take|k|Hz|V|A|W|kW|m|mm|cm|kg|N|kN|s|K|C|Ω|Rs|when)$/i
 const LONG_UNITS: [RegExp, string][] = [
   [/^[\d.]+\s*(?:litres?|liters?|l) per second/i, 'l/s'], [/^[\d.]+\s*kilograms?\b/i, 'kg'], [/^[\d.]+\s*seconds?\b/i, 's'], [/^[\d.]+\s*met(?:re|er)s?\b/i, 'm'], [/^[\d.]+\s*degrees?\b/i, 'deg'], [/^[\d.]+\s*million\b/i, 'million'],
 ]
@@ -274,7 +276,7 @@ export class Working {
     if (!Number.isFinite(num)) return ''
     const unit = m[3].trim(), scale = unitScale(unit)
     // The one thing a student must never be handed: a number nobody gave, or 12 Ω where the problem says 12 V.
-    const wrong = this.values.has(name) || CONSTANTS.test(name) ? '' : this.notGiven(num, unit)
+    const wrong = this.values.has(name) || CONSTANTS.test(name) ? '' : this.notGiven(num, unit, name)
     if (wrong) this.faults.push(`given ${name} = ${m[2]} ${unit}: ${wrong}`)
     this.values.set(name, { name, value: num * (scale ?? 1), unit: scale === null ? '' : unit, what: '', given: true })
     const u = tidyUnit(unit)
@@ -283,13 +285,16 @@ export class Working {
 
   private told = valuesIn(this.question)
   private used = new Set<number>()
+  private twice: { name: string; text: string }[] = []
   /** Why this value cannot come from the problem, or '' when it does. */
-  private notGiven(num: number, unit: string): string {
+  private notGiven(num: number, unit: string, name: string): string {
     const si = num * (unitScale(unit) ?? 1)
     const same = (v: { num: number; unit: string }) => close(v.num * (unitScale(v.unit) ?? 1), si) || close(v.num, num) && (!v.unit || !unit)
     const at = this.told.findIndex((v, i) => !this.used.has(i) && same(v))
     if (at >= 0) { this.used.add(at); return '' }
-    if (this.told.some(same) || num === 0 || Math.abs(num) === 1 || !this.told.length) return ''
+    const again = this.told.find(same)
+    if (again) { this.twice.push({ name, text: again.text }); return '' }
+    if (num === 0 || Math.abs(num) === 1 || !this.told.length) return ''
     const other = this.told.find((v) => close(v.num, num))
     if (other) return `the problem says ${other.text}.`
     return /\b(?:half|double|twice|two|three|four|five|six|third|quarter|unity)\b/i.test(this.question) ? '' : 'the problem does not give this number. Work it out, or leave it out.'
@@ -312,7 +317,7 @@ export class Working {
     // "I = V/Z = 9.13": the formula is what was asked for; a number after it is a guess.
     const expr = formula(rhs.find((r) => /[A-Za-z(*/+]/.test(r)) ?? rhs[0] ?? '')
     // A second line for a name that is only a number is the model doing the sum itself.
-    if (this.values.has(name) && !symbolsIn(expr).length) return ''
+    if (this.values.has(name) && (!this.values.get(name)!.given || !symbolsIn(expr).length)) return ''
     if (!NAME.test(name) || !expr) { this.faults.push(`"${text.slice(0, 80)}" is not NAME = formula.`); return '' }
     return this.settle({ name, expr, what, unit }) + this.wake()
   }
@@ -381,6 +386,14 @@ export class Working {
     for (const a of this.asked) if (!this.values.has(a) && !this.waiting.some((l) => l.name === a)) out += this.fromSheet(a, new Set())
     for (const n of new Set(this.waiting.flatMap((l) => this.missing(l.expr)))) out += this.fromSheet(n, new Set()) || this.bind(n)
     out += this.wake()
+    // Asked for, on the sheet, and forgotten by the model: worked out here.
+    for (const phrase of askedFor(this.question)) {
+      const w = (t: string) => t.toLowerCase().match(/[a-z]{4,}/g)?.filter((x) => !/^(?:the|each|total|when|with|that|from|value|both|their)$/.test(x)) ?? []
+      const want = w(phrase)
+      if (!want.length || [...this.values.values()].some((v) => !v.given && w(v.what).some((x) => want.includes(x)))) continue
+      const line = [...this.sheet.values()].find((l) => !this.values.has(l.name) && w(l.what).filter((x) => want.includes(x)).length >= Math.min(2, want.length))
+      if (line) { out += this.fromSheet(line.name, new Set()); if (this.values.has(line.name) && this.asked.length) this.asked.push(line.name) }
+    }
     const left = this.waiting
     this.waiting = []
     if (!left.length) return out
@@ -401,6 +414,8 @@ export class Working {
 
   private solve(text: string): string {
     const [eqText, what = '', unit = ''] = text.split(/\s+:\s*|:\s+/)
+    const wanted = (/\s+for\s+([\w\s,]+)$/i.exec(eqText)?.[1] ?? '').split(/[,\s]+/).filter((n) => n && n !== 'and')
+    for (const n of wanted) if (this.values.get(n)?.given) { this.faults.push(`${n} is what has to be found, so it cannot be a given value.`); this.values.delete(n) }
     const eqs = eqText.replace(/\s+for\s+[\w\s,]+$/i, '').split(/[,;]|\band\b/).map(formula).filter((e) => e.split('=').length === 2)
     const scope = this.scope
     const unknowns = [...new Set(eqs.flatMap((e) => symbolsIn(e)))].filter((s) => !(s in scope) && s !== 'pi')
@@ -431,6 +446,8 @@ export class Working {
     const show = listed.length ? [...new Set(listed)] : results
     const missing = this.asked.filter((a) => !this.values.has(a))
     if (missing.length) this.faults.push(`answer: ${missing.join(', ')} ${missing.length > 1 ? 'were' : 'was'} never worked out.`)
+    const left = this.told.filter((v, i) => !this.used.has(i) && v.unit).map((v) => v.text)
+    for (const t of this.twice) if (left.length) this.faults.push(`${t.text} was given to a second name, ${t.name}, while ${left.join(', ')} of the problem is not used at all.`)
     const n = askedFor(this.question).length
     if (results.length < n) this.faults.push(`The problem asks for ${n} things (${askedFor(this.question).join('; ')}) but only ${results.length} ${results.length === 1 ? 'was' : 'were'} worked out. Add a line for each.`)
     if (!show.length) return ''

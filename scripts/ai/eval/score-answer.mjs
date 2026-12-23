@@ -7,7 +7,7 @@ const PREFIX = { p: 1e-12, n: 1e-9, u: 1e-6, m: 1e-3, c: 1e-2, k: 1e3, K: 1e3, M
 export const plain = (md) => md
   .replace(/[⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+/g, (s) => `^${[...s].map((c) => SUP[c]).join('')}`)
   .replace(/\\(?:text|mathrm|mathbf|operatorname|boxed)\s*\{([^{}]*)\}/g, '$1').replace(/\\boxed\{/g, '')
-  .replace(/\\(?:,|;|:|!|quad|qquad|left|right)|~/g, ' ').replace(/\\Omega|Ω|Ω/g, 'ohm').replace(/\\mu\s*|μ|µ/g, 'u').replace(/\\circ|°/g, 'deg').replace(/\\%/g, '%')
+  .replace(/\\(?:,|;|:|!| |quad|qquad|left|right)|~/g, ' ').replace(/\\Omega|Ω|Ω/g, 'ohm').replace(/\\mu\s*|μ|µ/g, 'u').replace(/\\circ|°/g, 'deg').replace(/\\%/g, '%')
   .replace(/\\times|\\cdot|×|·/g, '*').replace(/−|–/g, '-').replace(/\\approx|≈/g, '=').replace(/[$*]{2}|\$/g, ' ').replace(/(\d)[, ](?=\d{3}(?:\D|$))/g, '$1')
   .replace(/(\d)\{,\}(?=\d{3})/g, '$1')
 
