@@ -31,6 +31,7 @@ import { renderMath } from '@/lib/text/katex-lazy'
 import { useKatexReady } from '@/lib/text/use-katex-ready'
 import { answerColumnSize, blocksToSimScript } from '@/lib/ai/explain'
 import { createDeck } from '@/lib/ai/make-deck'
+import { compactThread } from '@/lib/ai/thread'
 import { streamAi, stopWarming, useServerOnce, warmAi } from '@/lib/ai/transport'
 import { toolLabel, repeatsSteps } from '@/lib/tools/present'
 import { matchCommands, parseCommand, helpText, type Command } from '@/lib/ai/commands'
@@ -166,6 +167,13 @@ function relativeDay(ts: number): string {
   return `${Math.floor(days / 30)}mo`
 }
 
+/** What a turn DID, when it has no written answer: without it "how fast is the ball?" → "why?" has nothing to refer to. */
+function didOn(t: AiTurn): string | undefined {
+  if (t.answer || t.script) return undefined
+  if (t.intent === 'edit' && t.message) return `${t.editApplied ? 'Changed the page' : 'Suggested a change to the page (not applied)'}: ${t.message}`
+  return t.toolSteps?.filter((s) => s.ok).map((s) => s.summary).join(' ') || t.message || undefined
+}
+
 /** What goes with every message besides the page itself. Shared by sending and by reading ahead: the two must build the same
  *  prompt, or what was read ahead is thrown away. */
 function threadContext(pageId: string | null, turnId?: string) {
@@ -173,13 +181,13 @@ function threadContext(pageId: string | null, turnId?: string) {
     // What was said before, so "add a graph to that" resolves. Read at send time rather than from the render closure: a
     // stale closure would silently drop the most recent exchange — the one a follow-up almost always refers to. Only
     // settled turns are useful context, so the in-flight one (and any failure) is filtered out.
-    history: useAiChat
-      .getState()
-      .turns.filter((t) => t.id !== turnId && t.status === 'ok')
-      // Only the tail: the server reads the last 3 turns and REJECTS more than 20, which broke every message
-      // once a thread passed 20 answers.
-      .slice(-6)
-      .map((t) => ({ prompt: t.prompt, answer: t.answer, script: t.script })),
+    // Recent turns whole, older ones as one-line notes (never more than a handful: the server REJECTS over 20).
+    ...compactThread(
+      useAiChat
+        .getState()
+        .turns.filter((t) => t.id !== turnId && t.status === 'ok')
+        .map((t) => ({ prompt: t.prompt, answer: t.answer, script: t.script, did: didOn(t) }))
+    ),
     pageContext: buildPageContext(pageId),
     ...(useCall.getState().phase !== 'off' ? { voice: true } : {}),
   }

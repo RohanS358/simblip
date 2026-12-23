@@ -73,7 +73,7 @@ export function buildPanelContext(pageId: string | null | undefined, pageKind: P
     hasSelection: sel.length > 0,
     pageLabel: sel.length > 0 ? `${sel.length} selected object(s)` : 'the page you are on',
     pageObjects: Object.fromEntries(Object.values(page.objects).map((o) => [o.id, { kind: o.geometry.kind, params: [...Object.keys(o.parameters), ...o.behaviors.flatMap((b) => Object.keys(b.params))] }])),
-    pageEdit: editPage(page, sel),
+    pageEdit: editPage(page, sel, question),
     pageNames: brief.names,
     stats: brief.stats,
   }

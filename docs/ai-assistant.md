@@ -61,6 +61,20 @@ format**, so the same file runs here, in Ollama, and in a future native shell.
 Memory (Standard ≈ 1.7 GB, Lite ≈ 0.95 GB incl. an 8-bit KV cache at 6,144 tokens) is **planning
 arithmetic** — measure with `npm run e2e:ai`.
 
+### What the model is given to read
+
+Context is a budget: the smallest set of text that gets the right answer (after Anthropic's *Effective context engineering for AI
+agents*). `lib/ai/context.test.mjs` pins each of these.
+
+* **Examples and the language card are picked by what was asked** (`subjectOf()`), never by the whole prompt, which has the page in it.
+* **The thread is compacted** (`lib/ai/thread.ts`): 3 to 5 turns whole, older ones as one-line notes. It folds in steps of three, so
+  the start of the prompt stays the same in between.
+* **Actions are remembered.** A tool's result or an edit travels as `did`, so "why?" after "how fast is the ball?" has a referent.
+* **The page's facts stay in the scene lane's system prompt.** Moving them beside the request would save re-reading, but was
+  measured on a 2B model: 1 good scene in 20 against 8. Measure a prompt change with a real model; the unit tests all passed.
+* **Everything has a ceiling** that fits the 6,144-token window: oldest turns give way, then the page's account; never the question.
+  On a crowded page the edit listing keeps what is selected, then what the request names.
+
 ### Why it is fast (keep it that way)
 
 Nearly all of the wait is the model READING the prompt (34.0 s of a 35.8 s first answer on a 4-thread CPU), so:

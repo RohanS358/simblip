@@ -6,6 +6,7 @@
 // writes "spring", and `refs` turns that back into the id. Pure.
 
 import type { PageDoc, SceneObject } from '@/lib/scene/types'
+import { bm25 } from '@/lib/ai/brief/lexical'
 
 export interface EditPage {
   listing: string
@@ -13,8 +14,9 @@ export interface EditPage {
   refs: Record<string, string>
 }
 
-/** Enough for a full board; what is selected comes first, so it is never the part that is cut. */
-const MAX_OBJECTS = 60
+/** Characters the listing may take: with the instructions and room for the reply, what the on-device model can hold. On a page
+ *  that does not fit, what is selected comes first and then what the request names, so neither is the part that is cut. */
+const MAX_CHARS = 7_000
 const MAX_TEXT = 160
 /** Settings that point at other objects or hold working data: not something a person asks to change in words. */
 const HIDDEN = /^(series|plot_style|sourceId|targetObjectId|targetType|spec|src|cache|samples?)$/
@@ -32,13 +34,14 @@ function wordFor(o: SceneObject): string {
 
 const clean = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
 
-export function editPage(doc: PageDoc | undefined, selectedIds: string[] = []): EditPage {
+export function editPage(doc: PageDoc | undefined, selectedIds: string[] = [], request = ''): EditPage {
   const refs: Record<string, string> = {}
   if (!doc) return { listing: '', refs }
   const sel = new Set(selectedIds)
   const all = Object.values(doc.objects)
-  const objects = [...all].sort((a, b) => Number(sel.has(b.id)) - Number(sel.has(a.id))).slice(0, MAX_OBJECTS)
-  const lines = objects.map((o) => {
+  const named = bm25(request, all.map((o) => `${wordFor(o)} ${o.name ?? ''} ${Object.values(o.parameters).map((p) => (p.kind === 'string' ? p.value.slice(0, MAX_TEXT) : '')).join(' ')}`))
+  const rank = new Map(all.map((o, i) => [o.id, sel.has(o.id) ? Infinity : named[i]]))
+  const describe = (list: SceneObject[]) => list.map((o) => {
     const word = wordFor(o)
     let ref = clean(word) || 'object'
     for (let n = 2; refs[ref]; n++) ref = `${clean(word)}${n}`
@@ -52,6 +55,20 @@ export function editPage(doc: PageDoc | undefined, selectedIds: string[] = []): 
     for (const b of o.behaviors) for (const [name, p] of Object.entries(b.params ?? {})) add(name, p)
     return `${ref}: ${word}${o.name && clean(o.name) !== ref ? ` named "${o.name}"` : ''}${settings.length ? `, ${settings.join(', ')}` : ''}, position x=${Math.round(o.position.x)} y=${Math.round(o.position.y)}, size w=${Math.round(o.size.w)} h=${Math.round(o.size.h)}${sel.has(o.id) ? ' <SELECTED>' : ''}`
   })
+  const bySelection = [...all].sort((a, b) => Number(sel.has(b.id)) - Number(sel.has(a.id)))
+  let objects = bySelection
+  let lines = describe(objects)
+  if (lines.join('\n').length > MAX_CHARS) {
+    for (const k of Object.keys(refs)) delete refs[k]
+    objects = bySelection.sort((a, b) => (rank.get(a.id) === rank.get(b.id) ? 0 : rank.get(b.id)! - rank.get(a.id)!))
+    lines = describe(objects)
+    let used = 0
+    const fits = lines.findIndex((l) => (used += l.length + 1) > MAX_CHARS)
+    objects = objects.slice(0, Math.max(1, fits))
+    lines = lines.slice(0, objects.length)
+    const kept = new Set(objects.map((o) => o.id))
+    for (const k of Object.keys(refs)) if (!kept.has(refs[k])) delete refs[k]
+  }
   // The name shown on the page works as well, unless two things share it.
   for (const o of objects) {
     const name = o.name?.trim().toLowerCase()

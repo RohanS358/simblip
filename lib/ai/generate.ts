@@ -294,8 +294,11 @@ export class GenerationFailedError extends Error {
  * problems, and told to change nothing else. Open-ended "try again" makes a
  * small model rewrite the whole scene and lose the parts that were correct.
  */
-function repairPrompt(script: string, errors: string[]): string {
+function repairPrompt(script: string, errors: string[], ask: string): string {
   return [
+    // Without this the fix is made blind: "R3 is not defined" is as easily cured by dropping R3 as by adding it.
+    `The student asked for: ${ask.slice(0, 600)}`,
+    '',
     'Your previous SimScript had errors. Fix ONLY these problems and return the corrected script.',
     'Keep everything that was already correct — do not redesign the scene, do not add components.',
     '',
@@ -334,6 +337,8 @@ export async function generateSimScript(
     repairs?: number
     /** The closest working scene, as the ONLY example: a small model follows one near one better than several far ones. */
     example?: { role: 'user' | 'assistant'; content: string }[]
+    /** The request in the student's own words, when `userPrompt` has the page and the thread around it. */
+    ask?: string
     /** Faults the linter does not look for. */
     check?: (script: string) => string[]
   } = {}
@@ -389,7 +394,7 @@ export async function generateSimScript(
         warnings: result.warnings,
       }
     }
-    prompt = repairPrompt(result.cleaned, result.errors)
+    prompt = repairPrompt(result.cleaned, result.errors, opts.ask ?? userPrompt)
   }
 
   throw new GenerationFailedError(

@@ -269,7 +269,11 @@ function spend(entries: Entry[], budget: number, question: string): { chosen: Ma
     left -= cost
     return true
   }
-  for (const e of entries.filter((e) => e.must)) take(e, 'full')
+  for (const e of entries.filter((e) => e.must)) {
+    // Something selected can be longer than the whole budget (a pasted chapter): what fits of it, not all of it regardless.
+    if (e.full.length + 4 > left) e.full = clip(e.full, Math.max(e.short.length, left - 6))
+    take(e, 'full')
+  }
   // Relevance order; with no question (or no overlap) fall back to reading order so the page is covered from the top.
   const anyScore = entries.some((e) => e.score > 0)
   const ranked = [...entries].filter((e) => !e.must).sort((a, b) => (anyScore ? b.score - a.score : a.order - b.order) || a.order - b.order)
