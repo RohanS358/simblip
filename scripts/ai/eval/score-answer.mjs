@@ -25,7 +25,7 @@ export function numbersIn(md) {
       if (/^k?g/.test(whole)) scale = /^kg/.test(whole) ? 1 : 1e-3
       if (/^\s*[})]*\s*k?N\s*(?:\/|per)\s*mm/.test(t.slice(m.index + m[0].length, m.index + m[0].length + 24))) scale *= 1e6
     }
-    out.push({ v: v * scale, raw: v, unit: Boolean(unit) })
+    out.push({ v: v * scale, raw: v, unit: Boolean(unit), pct: /^[\s})]*%/.test(t.slice(m.index + m[0].length)) })
   }
   return out
 }
@@ -37,7 +37,7 @@ export function scoreAnswer(p, answer) {
     const near = (x) => Math.abs(Math.abs(x) - Math.abs(value)) <= Math.abs(value) * tol
     // A ratio may be written as a percentage or the other way round (efficiency, slip, power factor).
     const ratio = Math.abs(value) <= 100 && nums.some((n) => !n.unit && Math.abs(value) > 1 && Math.abs(value) <= 100 && /eta|^s$|Mp|pct|reg/.test(name) && near(n.raw * 100))
-    if (nums.some((n) => near(n.v) || ((p.rawUnits || !n.unit) && near(n.raw))) || ratio) hit++
+    if (nums.some((n) => near(n.v) || (n.pct && near(n.raw / 100)) || ((p.rawUnits || !n.unit) && near(n.raw))) || ratio) hit++
     else missed.push(name)
   }
   for (const [i, re] of (p.must ?? []).entries()) if (re.test(answer)) hit++; else missed.push(`#${i + 1}`)

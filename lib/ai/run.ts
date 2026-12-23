@@ -19,7 +19,10 @@ import { asExample, demoFor, sameParts, sceneFaults, showRequest, watchLine, typ
 import { generateEditPlan, EditFailedError, EDIT_SYSTEM_COMPACT } from '@/lib/ai/edit'
 import { explain, toAnswerBlocks, EXPLAIN_SYSTEM_COMPACT, EXPLAIN_SYSTEM_PROMPT, EXPLAIN_SYSTEM_VOICE, VOICE_TOKENS } from '@/lib/ai/explain'
 import { readingSchema, diagramFor, recipeFor } from '@/lib/ai/question-diagram'
-import { answerWorked, isCalculation } from '@/lib/ai/worked'
+import { sheetFor } from '@/lib/ai/formulas'
+import { problemScene, type ProblemScene } from '@/lib/ai/problem-scenes'
+import { engineFacts, withFacts } from '@/lib/ai/engine-facts'
+import { answerWorked, isCalculation, resultsCard, sweepScene, unitScale, valuesIn, type Working } from '@/lib/ai/worked'
 import { smallTalk } from '@/lib/ai/small-talk'
 import { fewShotMessages } from '@/lib/ai/few-shot'
 
@@ -103,7 +106,7 @@ export type AiEvent =
   | { event: 'tool'; data: ToolStep }
   | { event: 'done'; data: AiResponse }
   /** After a `done` with sceneComing: the simulation that goes with the answer, or why there is none. */
-  | { event: 'scene'; data: { script?: string; message: string; look?: string } }
+  | { event: 'scene'; data: { script?: string; message: string; look?: string; by?: 'model' | 'example' | 'graph' } }
 
 export interface ToolStep {
   name: string
@@ -115,6 +118,8 @@ export interface ToolStep {
 export interface RunDeps {
   /** `signal` ends this one generation early, when it is taking too long to be of use. */
   script: (signal?: AbortSignal) => Promise<SimScriptGenerator>
+  /** Run a circuit scene out of sight and read its meters (lib/scene/trial.ts). Only the browser can; without it scenes are only linted. */
+  trial?: (script: string) => { faults: string[]; readings: number[] }
   /** The whole request was given up. */
   signal?: AbortSignal
   explain: () => Promise<SimScriptGenerator>
@@ -233,6 +238,15 @@ export function conversation(req: AiRequest): Turn[] {
 const demoOf = (req: AiRequest) =>
   req.reading || (Boolean(req.pageDigest) && /\b(?:this|these|my|here|selected)\b/i.test(req.prompt)) ? null : demoFor(req.prompt)
 
+/** A problem with its own numbers and a formula for them: its scene is of the same topic, or none. "The nearest" by a word it
+ *  contains gave an induction motor a sliding block. */
+const isProblem = (req: AiRequest): boolean => {
+  const topic = !req.reading && isCalculation(req.prompt) && sheetFor(req.prompt)[0]?.topic
+  // The exact to-scale drawings cover these few; a transistor's divider is not one of them, however much it says "in series".
+  return Boolean(topic) && !(DRAWN.has(topic as string) && recipeFor(req.prompt))
+}
+const DRAWN = new Set(['Block on an incline', 'Projectile', 'Motion with constant acceleration', 'Series and parallel resistors', 'Resistors in series', 'Present worth', 'Equal yearly payments'])
+
 /** The scene for this request that needs no model: an exact drawing of the numbers in it. Everything else the model writes. In a
  *  call the model writes these too, with the exact one to start from. */
 const readyMade = (req: AiRequest): string | null => (req.voice ? null : recipeFor(req.prompt))
@@ -332,15 +346,17 @@ export async function runAi(req: AiRequest, deps: RunDeps): Promise<void> {
     if (!answer.markdown.trim()) throw new GeneratorUnavailableError('The model gave no answer to that. Try asking it in another way.')
     return answer
   }
+  let working: Working | null = null
   const askModel = async (onToken?: (c: string) => void) => {
     const base = { generator: await deps.explain(), prior: conversation(req), names: req.pageNames }
     // A calculation: the model writes the steps, the calculator does the numbers (lib/ai/worked.ts).
     if (!req.voice && !req.reading && !req.teacher && isCalculation(req.prompt)) {
       const context = req.history?.length && isFollowUp(req.prompt, req.history) ? req.history.slice(-2).map((h) => `${h.prompt}\n${saidIn(h)}`).join('\n') : undefined
       const solved = await answerWorked(req.prompt, { generator: base.generator, onToken, context })
+      working = solved?.working ?? null
       if (solved) return { markdown: solved.markdown, blocks: toAnswerBlocks(solved.markdown), backend: base.generator.name, arithmeticFixes: [] }
     }
-    if (!req.voice) return explain(req.prompt, { ...base, onToken, systemPrompt: deps.compact ? EXPLAIN_SYSTEM_COMPACT : EXPLAIN_SYSTEM_PROMPT })
+    if (!req.voice) return explain(solvedBy ? withFacts(req.prompt, solvedBy) : req.prompt, { ...base, onToken, systemPrompt: deps.compact ? EXPLAIN_SYSTEM_COMPACT : EXPLAIN_SYSTEM_PROMPT })
     // In a call the chat shows exactly what is said: words, not symbols, one finished sentence after another.
     const spoken = spokenStream((s) => checkArithmetic(s).markdown)
     let said = ''
@@ -353,10 +369,13 @@ export async function runAi(req: AiRequest, deps: RunDeps): Promise<void> {
     return { ...raw, markdown, blocks: toAnswerBlocks(markdown) }
   }
   // An exact recipe diagram beats a model-written one: the photo's reading first, then the request's own words.
-  const demo = demoOf(req)
+  const problem = isProblem(req)
+  /** Solved exactly by one of the step engines. */
+  const solvedBy = req.voice || req.reading ? null : engineFacts(req.prompt)
+  const demo = problem ? null : solvedBy ? { script: solvedBy.script, look: solvedBy.look } : demoOf(req)
   // The same topic a second time: the simulation is still on the page.
   const alreadyShown = Boolean(demo && req.history?.some((h) => h.script && demoFor(h.prompt)?.script === demo.script))
-  const recipe = (req.reading ? diagramFor(req.reading) : null) ?? readyMade(req)
+  const recipe = (req.reading ? diagramFor(req.reading) : null) ?? solvedBy?.script ?? (problem ? null : readyMade(req))
   const runScript = async (onToken?: (c: string) => void, repairs?: number) => {
     if (recipe) return { script: recipe, attempts: 1 }
     try {
@@ -365,6 +384,41 @@ export async function runAi(req: AiRequest, deps: RunDeps): Promise<void> {
       // The model could not build it, but a working one of the same topic exists: better that than an apology.
       if (demo && e instanceof GenerationFailedError) return { script: demo.script, attempts: 1 }
       throw e
+    }
+  }
+
+  /**
+   * The scene for a worked problem: the model writes it from a correct one of the same topic and the problem's own values, its
+   * meters are read, and they must agree with the worked answer. Otherwise the same scene with the values filled in. A topic no
+   * engine here can simulate gets the graph of its result, computed by the same formulas.
+   */
+  const buildProblem = async (w: Working): Promise<{ script: string; look: string; by: 'model' | 'example' | 'graph' } | null> => {
+    const near: ProblemScene | null = problemScene(req.prompt, w.values)
+    if (!near?.filled) { const g = sweepScene(w); return g && { ...g, by: 'graph' } }
+    const card = resultsCard(w), done = (script: string, look: string, by: 'model' | 'example') => ({ script: `${script.trim()}\n${card}`, look, by })
+    const electrical = w.results().filter((v) => /^[mukM]?(?:V|A|W)$/.test(v.unit.replace(/[µμ]/g, 'u')) || unitScale(v.unit) === 1 && /current|voltage|power/i.test(v.what))
+    const read = (script: string) => { const t = deps.trial?.(script); return { faults: t?.faults ?? [], agrees: electrical.filter((v) => t?.readings.some((x) => Math.abs(x - Math.abs(v.value)) <= 0.04 * Math.abs(v.value))) } }
+    const right = read(near.filled)
+    const given = [...w.values.values()].filter((v) => v.given)
+    const check = (script: string): string[] => {
+      const basic = sceneFaults(script)
+      if (basic.length) return basic
+      const mine = read(script)
+      if (mine.faults.length) return mine.faults
+      const lost = right.agrees.filter((v) => !mine.agrees.includes(v))
+      return lost.length ? [`The meters do not agree with the answer: nothing in the circuit reads ${lost.map((v) => `${v.what || v.name} = ${Number(v.value.toPrecision(4))}`).join(' or ')}. Use the values ${given.map((v) => `${v.name} = ${Number(v.value.toPrecision(5))}`).join(', ')} and wire it like the example.`] : []
+    }
+    const late = new AbortController()
+    const timer = setTimeout(() => late.abort(), BUILD_WAIT_MS)
+    try {
+      const ask = `${showRequest(req.prompt)}\nBuild the same circuit or set-up as the example, with these values (SI units): ${given.map((v) => `${v.name} = ${Number(v.value.toPrecision(6))}`).join(', ')}.`
+      const built = await generateSimScript(ask, { systemPrompt: sceneCard(req.prompt), example: asExample({ script: near.example, look: near.look }), check, repairs: 1, generator: await deps.script(late.signal) })
+      return done(built.script, (sameParts(built.script, near.filled) ? null : watchLine(built.script)) ?? near.look, 'model')
+    } catch (e) {
+      if (deps.signal?.aborted) throw e
+      return done(near.filled, near.look, 'example')
+    } finally {
+      clearTimeout(timer)
     }
   }
 
@@ -396,14 +450,25 @@ export async function runAi(req: AiRequest, deps: RunDeps): Promise<void> {
     // Tools first: "run it", "how fast is the ball?" have exact answers that
     // need no scene and no derivation.
     // A photographed question goes straight to working + diagram; the tool lane would guess an action from it.
-    if (deps.act && !req.reading) {
+    // A problem that states its own numbers is worked out, not measured off the page ("find the loop current" with three resistors given).
+    if (deps.act && !req.reading && !(isCalculation(req.prompt) && valuesIn(req.prompt).length >= 2)) {
       emit({ event: 'intent', data: 'act' })
       const acted = await deps.act(req, userPrompt)
       if (acted) return done(acted)
     }
 
-    const picked = pickIntent(req)
+    // A problem that asks for results gets them, whatever its words sound like ("a gate in a library switches in 1.5 ns").
+    const routed = pickIntent(req)
+    const picked = routed === 'edit' ? routed : solvedBy ? 'both' : routed === 'simulate' && !req.intent && isCalculation(req.prompt) && !/\b(?:simulate|simulation|build|draw|animate|create|make)\b/i.test(req.prompt) ? 'explain' : routed
     // Something to SEE with nearly every answer about something that can be simulated.
+    if (problem && picked !== 'edit' && !req.voice && req.sceneAfter) {
+      emit({ event: 'intent', data: 'both' })
+      const answer = await runExplain(tok)
+      if (!working) return done({ message: 'Answered — review it, then add it to your notebook.', answer: answer.markdown, blocks: answer.blocks })
+      done({ message: 'Answered — building a simulation to go with it…', answer: answer.markdown, blocks: answer.blocks, sceneComing: true })
+      const built = await buildProblem(working).catch(() => null)
+      return emit({ event: 'scene', data: built ? { ...built, message: 'Answered, and built a simulation to go with it.' } : { message: 'Answered.' } })
+    }
     const show = demo && !alreadyShown && !recipe && (picked !== 'simulate' || req.voice) ? demo : null
     const intent = picked === 'explain' && ((show && (req.voice || req.sceneAfter)) || (recipe && demo && !alreadyShown)) ? 'both' : req.voice && picked === 'both' && !show ? 'explain' : picked
     emit({ event: 'intent', data: intent })

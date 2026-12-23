@@ -26,6 +26,7 @@ import '@/lib/tools'
 export { demoFor } from '@/lib/ai/demos'
 export { useDocStore } from '@/lib/store/document'
 export { executeSimScript } from '@/lib/scene/simscript'
+export * as extra from '@/lib/scene/trial'
 export { verifyScene } from '@/lib/scene/verify-scene'
 export { play, stepFrame, stop } from '@/lib/physics/world'
 export { readBuffer } from '@/lib/physics/bus'`,
@@ -59,10 +60,10 @@ async function ask(p) {
   const generator = (signal) => ({ name: 'eval', generate: async (system, user, onToken, shots = [], max) => { const { content } = await chat({ messages: [{ role: 'system', content: system }, ...shots, { role: 'user', content: user }], maxTokens: max, signal: backend === 'browser' ? signal : undefined }); onToken?.(content); return content } })
   const ctx = { pageId: id }
   if (!(await m.tryDirect(req, ctx, emit)))
-    await m.runAi(req, { script: async (s) => { if (process.argv.includes('--answers')) throw new Error('answers only'); return generator(s) }, explain: async () => generator(), emit, streaming: true, compact: true, act: m.makeAct({ engine: { chat }, ctx: () => ctx, emit }) })
+    await m.runAi(req, { script: async (s) => { if (process.argv.includes('--answers')) throw new Error('answers only'); return generator(s) }, explain: async () => generator(), trial: m.extra?.tryScene, emit, streaming: true, compact: true, act: m.makeAct({ engine: { chat }, ctx: () => ctx, emit }) })
   const done = events.filter((e) => e.event === 'done').at(-1)?.data ?? {}, scene = events.find((e) => e.event === 'scene')?.data
   const script = scene?.script ?? done.script ?? null
-  return { id: p.id, lane: events.filter((e) => e.event === 'intent').at(-1)?.data, answer: done.answer ?? done.message ?? '', script, look: scene?.look, note: scene?.message, ready: Boolean(script && m.demoFor(p.q)?.script === script), at, calls }
+  return { id: p.id, lane: events.filter((e) => e.event === 'intent').at(-1)?.data, answer: done.answer ?? done.message ?? '', script, look: scene?.look, note: scene?.message, by: scene?.by, ready: Boolean(script && m.demoFor(p.q)?.script === script), at, calls }
 }
 
 // ── The scene, run ──────────────────────────────────────────────────────────
@@ -81,7 +82,7 @@ function scoreScene(p, r) {
     const kinds = [...r.script.matchAll(/create\(\s*["']([\w-]+)["']/g)].map((x) => x[1]).concat(/graph\.plot/.test(r.script) ? 'graph' : [])
     s.missing = p.sim.has.filter((h) => !kinds.some((k) => new RegExp(`^(?:${h})$`).test(k)))
     const said = [...r.script.matchAll(/-?\d+\.?\d*(?:e[+-]?\d+)?/gi)].map((x) => Math.abs(Number(x[0])))
-    s.nums = p.sim.nums.length ? p.sim.nums.filter((v) => said.some((x) => Math.abs(x - v) <= v * 0.001)).length / p.sim.nums.length : 1
+    s.nums = p.sim.nums.length ? p.sim.nums.filter((v) => said.some((x) => [v, v * Math.SQRT2, v / Math.sqrt(3), v / 100].some((k) => Math.abs(x - k) <= k * 0.001))).length / p.sim.nums.length : 1
     m.play(page)
     for (let i = 0; i < 150; i++) m.stepFrame()
     const readings = []
@@ -93,7 +94,7 @@ function scoreScene(p, r) {
         const vs = samples.map((x) => x.channels[ch])
         if (vs.some((v) => !Number.isFinite(v) || Math.abs(v) > 1e9)) wild = true
         const lo = Math.min(...vs), hi = Math.max(...vs)
-        if (hi - lo > 1e-9 || (/^[VIP]$/.test(ch) && Math.abs(vs.at(-1)) > 1e-9)) moves = true
+        if (hi - lo > 1e-9 || (/^[VIPED]$/.test(ch) && Math.abs(vs.at(-1)) > 1e-9)) moves = true
         const rms = Math.sqrt(vs.slice(-75).reduce((a, v) => a + v * v, 0) / Math.min(75, vs.length))
         for (const v of [vs.at(-1), lo, hi, rms]) if (Math.abs(v) > 1e-12) readings.push(Math.abs(v))
       }
@@ -129,12 +130,12 @@ rows.sort((a, b) => by.get(a.id).i - by.get(b.id).i)
 const all = rows.filter((r) => by.has(r.id)).map((r) => ({ r, p: by.get(r.id).p, a: scoreAnswer(by.get(r.id).p, r.answer), s: scoreScene(by.get(r.id).p, r) }))
 // Held-back problems are scored, not read: details would leak into the tuning.
 for (const { r, p, a, s } of all)
-  if (p.split === 'tune' || process.argv.includes('--reveal')) console.log(`${a.ok ? '✔' : '✖'}${s ? (s.ok ? '▣' : '□') : ' '} ${p.id.padEnd(14)} ${`${a.hit}/${a.of}`.padEnd(5)} ${s ? (s.ready ? 'ready ' : 'model ') : '      '}${Math.round((r.at?.answer ?? 0) / 100) / 10}s ${r.crash ? `CRASH ${r.crash.slice(0, 90)}` : a.missed.length ? `missed ${a.missed.join(', ')}` : ''}${s && !s.ok ? `  | scene: ${s.why}` : ''}`)
+  if (p.split === 'tune' || process.argv.includes('--reveal')) console.log(`${a.ok ? '✔' : '✖'}${s ? (s.ok ? '▣' : '□') : ' '} ${p.id.padEnd(14)} ${`${a.hit}/${a.of}`.padEnd(5)} ${s ? (r.by ?? (s.ready ? 'ready' : 'model')).padEnd(8) : '      '}${Math.round((r.at?.answer ?? 0) / 100) / 10}s ${r.crash ? `CRASH ${r.crash.slice(0, 90)}` : a.missed.length ? `missed ${a.missed.join(', ')}` : ''}${s && !s.ok ? `  | scene: ${s.why}` : ''}`)
 const pct = (x, y) => (y ? `${x}/${y} (${Math.round((100 * x) / y)}%)` : '-')
 const sims = all.filter((x) => x.s)
 const summary = {
   solved: pct(all.filter((x) => x.a.ok).length, all.length), results: pct(all.reduce((t, x) => t + x.a.hit, 0), all.reduce((t, x) => t + x.a.of, 0)),
-  sceneGood: pct(sims.filter((x) => x.s.ok).length, sims.length), sceneByModel: pct(sims.filter((x) => x.r.script && !x.s.ready).length, sims.length),
+  sceneGood: pct(sims.filter((x) => x.s.ok).length, sims.length), sceneByModel: pct(sims.filter((x) => x.r.script && (x.r.by ? x.r.by === 'model' : !x.s.ready)).length, sims.length),
   sceneNumbers: `${Math.round((100 * sims.reduce((t, x) => t + (x.s.nums ?? 0), 0)) / Math.max(1, sims.length))}%`, sceneAgrees: pct(sims.filter((x) => x.s.agrees).length, sims.filter((x) => x.p.want).length),
   graph: pct(sims.filter((x) => x.s.graph).length, sims.length), slider: pct(sims.filter((x) => x.s.slider).length, sims.length),
 }

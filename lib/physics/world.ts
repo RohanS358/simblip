@@ -24,7 +24,7 @@ import { systemOf, systemScope } from '@/lib/formula/system-scope'
 import { useDocStore } from '@/lib/store/document'
 import { pushSample, notify, clearBuffer } from './bus'
 import { connectorPath } from '@/lib/render/connector-path'
-import { buildCircuit, stepCircuit, type Circuit } from '@/lib/circuit/engine'
+import { buildCircuit, circuitPace, stepCircuit, type Circuit } from '@/lib/circuit/engine'
 import { pushEvent, clearEvents } from './event-log'
 import { syncFlow, resetFlow } from './flow'
 
@@ -1437,6 +1437,10 @@ export function dielectricValues(
   }
 }
 
+/** One step of simulated time, in seconds: shorter when the page is only a circuit that is too quick to watch (circuitPace). */
+const stepOf = (w: World, objects: Record<string, SceneObject>): number =>
+  (STEP / 1000) * (w.circuit && !w.bodies.some((b) => !b.body.isStatic) ? circuitPace(w.circuit, objects) : 1)
+
 function sample(w: World) {
   if (w.circuit) {
     // electrical readings feed the same graph bus as body channels
@@ -1528,14 +1532,15 @@ function frame(now: number) {
   w.acc = Math.min(w.acc + elapsed * (ts - 1), 600) // elapsed already added once above
   if (ts > 0 && w.acc >= STEP) pushHistory(w)
   let steps = 0
+  const dt = stepOf(w, pageObjects)
   while (w.acc >= STEP && ts > 0 && steps < 60) {
     applyLiveParams(w, scope, STEP)
     Matter.Engine.update(w.engine, STEP)
     if (w.circuit) {
-      stepCircuit(w.circuit, STEP / 1000, w.t, pageObjects)
+      stepCircuit(w.circuit, dt, w.t, pageObjects)
       syncElectricMotors(w)
     }
-    w.t += STEP / 1000
+    w.t += dt
     stepped = true
     steps++
     w.acc -= STEP
@@ -1598,12 +1603,13 @@ export function stepFrame() {
   const scope = worldScope(world)
   const pageObjects = docState.pages[world.pageId]?.objects ?? {}
   pushHistory(world)
+  const dt = stepOf(world, pageObjects)
   // one display frame = two 120 Hz physics steps
   for (let i = 0; i < 2; i++) {
     applyLiveParams(world, scope, STEP)
     Matter.Engine.update(world.engine, STEP)
-    if (world.circuit) stepCircuit(world.circuit, STEP / 1000, world.t, pageObjects)
-    world.t += STEP / 1000
+    if (world.circuit) stepCircuit(world.circuit, dt, world.t, pageObjects)
+    world.t += dt
   }
   syncDom(world)
   syncTracers(world, scope, (2 * STEP) / 1000)

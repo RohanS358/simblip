@@ -11,6 +11,7 @@
 //   server = only the server (Ollama or hosted)
 
 import { runAi, warmPrompt, type AiEvent, type AiRequest } from '@/lib/ai/run'
+import { tryScene } from '@/lib/scene/trial'
 import { localEngine } from '@/lib/ai/engine/local'
 import { MODELS, type Tier } from '@/lib/ai/engine/catalog'
 import { useEngine, useEnginePrefs } from '@/lib/ai/engine/store'
@@ -149,6 +150,7 @@ export async function streamAi(req: AiRequest, signal: AbortSignal, onEvent: (e:
       script: (late?: AbortSignal) => Promise.resolve(localEngine.generator(late ? AbortSignal.any([signal, late]) : signal)),
       signal,
       explain: generator,
+      trial: tryScene,
       emit: onEvent,
       streaming: true,
       compact: true,

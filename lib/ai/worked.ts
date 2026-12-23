@@ -48,7 +48,7 @@ A = pi*d^2/4 : area : m2
 s = F/A : stress : Pa
 dl = F*L/(A*E) : extension : m
 U = 0.5*F*dl : strain energy : J
-(needs d, F, L, E)
+(values: d diameter; F pull; L length; E)
 
 PROBLEM
 A steel rod 25 mm in diameter and 1.5 m long carries a pull of 40 kN. E = 210 GPa. Find the stress, the extension and the strain energy, and say whether it yields at 250 MPa.
@@ -68,13 +68,13 @@ answer s, dl, U` },
 
 /** The names a sheet uses without working them out: the values the problem has to supply. */
 const needs = (lines: string): string[] => {
-  const steps = lines.split('\n').filter((l) => !l.startsWith('note')).map((l) => l.split(' : ')[0])
+  const steps = lines.split('\n').filter((l) => !/^(?:note|if) /.test(l)).map((l) => l.split(' : ')[0])
   const made = new Set(steps.flatMap((l) => (l.startsWith('solve ') ? (l.split(' for ')[1] ?? '').split(', ') : [l.split(' = ')[0]])))
   return [...new Set(steps.flatMap((l) => symbolsIn(l.startsWith('solve ') ? l.slice(6).split(' for ')[0] : l.split(' = ').slice(1).join(' '))))].filter((n) => !made.has(n) && n !== 'pi' && n !== 'g')
 }
 
 export function workedPrompt(question: string): { system: string; prior: typeof EXAMPLE; user: string } {
-  const sheet = sheetFor(question).map((s) => `# ${s.topic}\n${s.lines}${needs(s.lines).length ? `\n(needs ${needs(s.lines).join(', ')})` : ''}`).join('\n')
+  const sheet = sheetFor(question).map((s) => `# ${s.topic}\n${s.lines.split('\n').filter((l) => !l.startsWith('if ')).join('\n')}${s.uses ? `\n(values: ${s.uses})` : needs(s.lines).length ? `\n(values: ${needs(s.lines).join(', ')})` : ''}`).join('\n')
   const values = valuesIn(question).map((v) => (v.near ? `${v.text} (${v.near})` : v.text)).join(', ')
   return { system: WORKED_SYSTEM, prior: EXAMPLE, user: `${sheet ? `FORMULA SHEET\n${sheet}\n\n` : ''}PROBLEM\n${question}${values ? `\nVALUES: ${values}` : ''}` }
 }
@@ -241,6 +241,7 @@ export class Working {
   private sheet = new Map<string, Line>()
   constructor(private question: string) {
     for (const s of sheetFor(question)) for (const l of s.lines.split('\n')) {
+      if (l.startsWith('if ')) { this.tests.push(l.slice(3).split(' | ') as [string, string, string]); continue }
       const m = /^(\w+) = (.+?) : ([^:]+?)(?: : (.+))?$/.exec(l)
       if (m && !this.sheet.has(m[1])) this.sheet.set(m[1], { name: m[1], expr: m[2], what: m[3].split(/[,(]/)[0].trim(), unit: (m[4] ?? '').trim() })
     }
@@ -252,7 +253,8 @@ export class Working {
     const line = raw.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').replace(/`/g, '').trim()
     if (!line || /^(?:```|#|problem\b|formula sheet\b)/i.test(line)) return ''
     const say = /^(?:say|note)\b[:\s]+(.+)$/i.exec(line)
-    if (say) return `${say[1].trim()}\n\n`
+    // Written before a single number was known: a conclusion comes from the results (verdicts, or concludeWorked), not from here.
+    if (say) return ''
     const ans = /^answers?\b[:\s]+(.+)$/i.exec(line)
     if (ans) { this.asked.push(...ans[1].split(/[,;]|\band\b/).map((s) => cleanName(s.split(/[=:]/)[0])).filter(Boolean)); return '' }
     const given = /^given\b[:\s]+(.+)$/i.exec(line)
@@ -268,7 +270,7 @@ export class Working {
   private give(text: string): string {
     const m = /^\s*([^=]+?)\s*=\s*([-+]?[\d.][\d.,]*(?:\s*(?:[eE]|(?:\*|x|×)\s*10\s*\^?)\s*\(?[-+−]?\d+\)?)?)\s*([^:]*?)\s*(?::.*)?$/.exec(text.replace(/[⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+(?=\s|$)/g, (s) => (/⁻/.test(s) || s.length > 1 ? `^${[...s].map((c) => '⁰¹²³⁴⁵⁶⁷⁸⁹'.indexOf(c)).map((i) => (i < 0 ? '-' : i)).join('')}` : s)))
     const name = m && cleanName(m[1])
-    if (!m || !name || !NAME.test(name) || /^[*/^+(-]/.test(m[3])) {
+    if (!m || !name || !NAME.test(name) || /^[*/^+(-]/.test(m[3]) || (unitScale(m[3]) === null && /^[A-Za-z]\w*\s*(?:[-+*/^]|$)/.test(m[3]))) {
       // "given x = 0.6*Q" is a step in the wrong clothes.
       return /=/.test(text) && /[A-Za-z]/.test(text.split('=')[1] ?? '') ? this.step(text) : ''
     }
@@ -285,6 +287,11 @@ export class Working {
 
   private told = valuesIn(this.question)
   private used = new Set<number>()
+  /** Every step in the order it was worked out, so it can be worked out again with one value changed. */
+  private trail: ({ name: string; expr: string } | { eqs: string[]; unknowns: string[] })[] = []
+  private tests: [string, string, string][] = []
+  /** The conclusions the numbers decide. */
+  verdicts(): string[] { return this.tests.filter(([t]) => !this.missing(t).length).map(([t, yes, no]) => (evalExpr(`(${t})*1`, this.scope).value ? yes : no)) }
   private twice: { name: string; text: string }[] = []
   /** Why this value cannot come from the problem, or '' when it does. */
   private notGiven(num: number, unit: string, name: string): string {
@@ -315,7 +322,7 @@ export class Working {
     const [lhs, ...rhs] = body.split('=')
     const name = cleanName(lhs), what = (rest[0] ?? '').trim(), unit = (rest[1] ?? '').trim()
     // "I = V/Z = 9.13": the formula is what was asked for; a number after it is a guess.
-    const expr = formula(rhs.find((r) => /[A-Za-z(*/+]/.test(r)) ?? rhs[0] ?? '')
+    const expr = formula(rhs.find((r) => /[A-Za-z(*/+]/.test(r)) ?? rhs[0] ?? '').replace(/(\d)(?=[A-Za-df-zα-ω]\w*)(?![eE][-+]?\d)/g, (d, _x, at: number, all: string) => (/[A-Za-z_α-ω]\d*$/.test(all.slice(0, at)) ? d : `${d}*`))
     // A second line for a name that is only a number is the model doing the sum itself.
     if (this.values.has(name) && (!this.values.get(name)!.given || !symbolsIn(expr).length)) return ''
     if (!NAME.test(name) || !expr) { this.faults.push(`"${text.slice(0, 80)}" is not NAME = formula.`); return '' }
@@ -355,6 +362,7 @@ export class Working {
       return ''
     }
     const eq = this.tex(l.name, l.expr)
+    this.trail.push({ name: l.name, expr: l.expr })
     this.keep(l.name, value, unit, l.what, l.expr)
     const label = l.what ? `**${title(l.what)}**\n\n` : ''
     return `${this.head('Working')}${label}$${eq} = ${showValue(value, unit)}$\n\n`
@@ -385,13 +393,17 @@ export class Working {
     let out = ''
     for (const a of this.asked) if (!this.values.has(a) && !this.waiting.some((l) => l.name === a)) out += this.fromSheet(a, new Set())
     for (const n of new Set(this.waiting.flatMap((l) => this.missing(l.expr)))) out += this.fromSheet(n, new Set()) || this.bind(n)
+    // One name missing and one value left over: they belong together.
+    const lost = [...new Set(this.waiting.flatMap((l) => this.missing(l.expr)))].filter((n) => !this.waiting.some((l) => l.name === n)), over = this.told.filter((v, i) => !this.used.has(i) && v.unit)
+    if (lost.length === 1 && over.length === 1) out += this.give(`${lost[0]} = ${over[0].num} ${over[0].unit}`)
     out += this.wake()
     // Asked for, on the sheet, and forgotten by the model: worked out here.
     for (const phrase of askedFor(this.question)) {
       const w = (t: string) => t.toLowerCase().match(/[a-z]{4,}/g)?.filter((x) => !/^(?:the|each|total|when|with|that|from|value|both|their)$/.test(x)) ?? []
       const want = w(phrase)
-      if (!want.length || [...this.values.values()].some((v) => !v.given && w(v.what).some((x) => want.includes(x)))) continue
-      const line = [...this.sheet.values()].find((l) => !this.values.has(l.name) && w(l.what).filter((x) => want.includes(x)).length >= Math.min(2, want.length))
+      const fit = (what: string) => w(what).filter((x) => want.includes(x)).length
+      const best = Math.max(0, ...[...this.values.values()].filter((v) => !v.given).map((v) => fit(v.what)))
+      const line = [...this.sheet.values()].filter((l) => !this.values.has(l.name) && fit(l.what) > best && fit(l.what) >= Math.min(2, want.length)).sort((a, b) => fit(b.what) - fit(a.what))[0]
       if (line) { out += this.fromSheet(line.name, new Set()); if (this.values.has(line.name) && this.asked.length) this.asked.push(line.name) }
     }
     const left = this.waiting
@@ -425,10 +437,50 @@ export class Working {
     }
     const got = solveEquations(eqs, unknowns, scope, (v) => Object.values(v).every((x) => x >= 0))
     if (!got) { this.faults.push(`solve ${eqText.trim()}: these equations have no single solution. Check them.`); return '' }
+    this.trail.push({ eqs, unknowns })
     const eqTex = eqs.map((e) => e.split('=').map((side) => { try { return exprTex(side, texName) } catch { return side } }).join(' = '))
     for (const u of unknowns) this.keep(u, got[u], unit, what.trim(), '')
     const label = what.trim() ? `**${title(what)}**\n\n` : ''
     return `${this.head('Working')}${label}${eqTex.map((e) => `$${e}$`).join('\n\n')}\n\nSolving ${unknowns.length > 1 ? 'these together' : 'this'}: ${unknowns.map((u) => `$${texName(u)} = ${showValue(got[u], unit)}$`).join(', ')}\n\n${this.wake()}`
+  }
+
+  /** All the results again, with one given value changed. */
+  private again(given: string, value: number): Scope | null {
+    const scope: Scope = Object.fromEntries([...this.values].filter(([, v]) => v.given).map(([k, v]) => [k, v.value]))
+    scope[given] = value
+    for (const s of this.trail) {
+      if ('eqs' in s) { const got = solveEquations(s.eqs, s.unknowns, scope, (v) => Object.values(v).every((x) => x >= 0)); if (!got) return null; Object.assign(scope, got) }
+      else { const r = evalExpr(s.expr, scope); if (r.error) return null; scope[s.name] = r.value }
+    }
+    return scope
+  }
+
+  /** What was asked for, first to last. */
+  results(): WorkedValue[] {
+    const asked = [...new Set(this.asked)].map((a) => this.values.get(a)).filter((v): v is WorkedValue => Boolean(v && !v.given))
+    return asked.length ? asked : [...this.values.values()].filter((v) => !v.given)
+  }
+
+  /**
+   * How the last thing asked for changes with one of the given values: a graph for the problems no engine here can simulate (a
+   * heat exchanger, a beam, a pump). Computed by the same formulas as the answer. Null when nothing given moves it.
+   */
+  sweep(): { given: WorkedValue; result: WorkedValue; x: number[]; y: number[] } | null {
+    const N = 11
+    let best: { given: WorkedValue; result: WorkedValue; x: number[]; y: number[]; bend: number } | null = null
+    for (const result of this.results().slice().reverse()) {
+      for (const given of [...this.values.values()].filter((v) => v.given && v.value !== 0 && !CONSTANTS.test(v.name))) {
+        const x = Array.from({ length: N }, (_, i) => given.value * (0.5 + i * 0.1)), runs = x.map((v) => this.again(given.name, v))
+        if (runs.some((r) => !r || !Number.isFinite(r[result.name]))) continue
+        const y = runs.map((r) => r![result.name]), size = Math.max(...y.map(Math.abs)), move = Math.max(...y) - Math.min(...y)
+        if (!size || move < 0.05 * size) continue
+        // A curve says more than a straight line through the origin, which only repeats "proportional".
+        const bend = Math.abs(y[5] - (y[0] + y[10]) / 2) / move
+        if (!best || bend > best.bend) best = { given, result, x, y, bend }
+      }
+      if (best) return best
+    }
+    return null
   }
 
   private keep(name: string, value: number, unit: string, what: string, expr: string) {
@@ -451,7 +503,7 @@ export class Working {
     const n = askedFor(this.question).length
     if (results.length < n) this.faults.push(`The problem asks for ${n} things (${askedFor(this.question).join('; ')}) but only ${results.length} ${results.length === 1 ? 'was' : 'were'} worked out. Add a line for each.`)
     if (!show.length) return ''
-    return `## Answer\n\n${show.map((v) => `- ${v.what ? `${title(v.what)}: ` : ''}$${texName(v.name)} = ${showValue(v.value, v.unit)}$`).join('\n')}`
+    return `## Answer\n\n${show.map((v) => `- ${v.what ? `${title(v.what)}: ` : ''}$${texName(v.name)} = ${showValue(v.value, v.unit)}$`).join('\n')}${this.verdicts().map((v) => `\n\n${v}`).join('')}`
   }
 }
 
@@ -478,6 +530,9 @@ export const workedInWords = (w: Working): string => {
 // ── Asking the model ────────────────────────────────────────────────────────
 import type { SimScriptGenerator } from '@/lib/ai/generate'
 
+const TALK = /\b(?:say|state|decide|explain|comment|name the|whether|which (?:one|of|is)|why|what (?:happens|does this)|recommend|describe)\b/i
+const CONCLUDE = 'You finish a worked engineering problem. The results are correct: use them, do not calculate anything new. Reply with one or two plain sentences that answer what is asked and give the reason, quoting the result it rests on.'
+const plainValue = (v: WorkedValue) => showValue(v.value, v.unit).replace(/\\ \\text\{([^}]*)\}/g, ' $1').replace(/\\%/g, '%').replace(/ \\times 10\^\{(-?\d+)\}/g, 'e$1')
 /** Steps are short; anything longer is a model going round in circles. */
 const WORKED_TOKENS = 800
 
@@ -496,13 +551,44 @@ export async function answerWorked(question: string, opts: { generator: SimScrip
     line = lines.pop() ?? ''
     for (const l of lines) { const md = live.add(l); if (md) opts.onToken?.(md) }
   }
+  /** "…and say whether it is safe": answered from the finished results, when no formula has settled it. */
+  const conclude = async (r: { markdown: string; working: Working }) => {
+    const asks = question.split(/(?<=[.?])\s+|,\s*(?=and\b|say\b)/).filter((x) => TALK.test(x)).map((x) => x.replace(/^and\s+/, '').trim())
+    if (!asks.length || r.working.verdicts().length) return r
+    const results = [...r.working.values.values()].map((v) => `${v.what || v.name} ${v.name} = ${plainValue(v)}`).join('\n')
+    const said = (await opts.generator.generate(CONCLUDE, `PROBLEM\n${question}\n\nRESULTS\n${results}\n\nAnswer only this: ${asks.join(' ')}`, undefined, undefined, 160)).trim()
+    return said ? { ...r, markdown: `${r.markdown}\n\n${said}` } : r
+  }
   const ask = opts.context ? `EARLIER\n${opts.context}\n\n${user}` : user
   const program = await opts.generator.generate(system, ask, feed, prior, WORKED_TOKENS)
   const first = work(program, told)
-  if (!first.working.faults.length) return first.working.steps ? first : null
+  if (!first.working.faults.length) return first.working.steps ? conclude(first) : null
   // Without the examples: next to a list of faults, a small model copies an example out instead of mending its own lines.
   const again = await opts.generator.generate(system, repairWorked(ask, program, first.working.faults), undefined, undefined, WORKED_TOKENS)
   const second = work(again, told)
   const best = second.working.steps && (second.working.faults.length < first.working.faults.length || (second.working.faults.length === first.working.faults.length && second.working.steps > first.working.steps)) ? second : first
-  return best.working.steps ? best : null
+  return best.working.steps ? conclude(best) : null
+}
+
+// ── What goes on the page with it ───────────────────────────────────────────
+const words = (v: WorkedValue) => title(v.what) || v.name
+const bare = (v: WorkedValue): [number, string] => { const u = tidyUnit(v.unit), k = unitScale(u) ?? 1; return [k, texUnit(u).replace(/^\\ \\text\{(.*)\}$/, '$1').replace('\\%', '%').replace(/^-$/, '')] }
+
+/** The results, as a card to stand beside the scene. */
+export function resultsCard(w: Working): string {
+  const rows = w.results().slice(0, 6).map((v) => `- ${words(v)}: $${texName(v.name)} = ${showValue(v.value, v.unit)}$`)
+  return `var results = create("text", { width: 320, text: ${JSON.stringify(`### Worked results\n${rows.join('\n')}`)} });`
+}
+
+/** The graph of a sweep, as a scene. */
+export function sweepScene(w: Working): { script: string; look: string } | null {
+  const s = w.sweep()
+  if (!s) return null
+  const [kx, ux] = bare(s.given), [ky, uy] = bare(s.result), r = (v: number) => Number(v.toPrecision(4))
+  const xName = `${title(s.given.what) || s.given.name}${ux ? ` (${ux})` : ''}`, yName = `${words(s.result)}${uy ? ` (${uy})` : ''}`
+  const up = s.y[10] > s.y[0], steady = s.y.every((v, i) => !i || (up ? v >= s.y[i - 1] : v <= s.y[i - 1]))
+  return {
+    script: [`var chart = create("chart", { type: "line", width: 520, height: 320, title: ${JSON.stringify(`${yName} against ${xName}`)}, labels: ${JSON.stringify(s.x.map((v) => String(r(v / kx))))}, series: { ${JSON.stringify(yName)}: ${JSON.stringify(s.y.map((v) => r(v / ky)))} } });`, resultsCard(w)].join('\n'),
+    look: steady ? `The graph shows how the ${words(s.result).toLowerCase()} ${up ? 'rises' : 'falls'} as ${s.given.name} is made larger. Your value is in the middle.` : `The graph shows how the ${words(s.result).toLowerCase()} changes with ${s.given.name}. Your value is in the middle.`,
+  }
 }

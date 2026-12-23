@@ -5,9 +5,103 @@
 // the notation the calculator reads (lib/ai/worked.ts). SI units throughout; angles in radians; what a name means follows it.
 // Textbook relations only, one entry per syllabus topic. formulas.test.mjs evaluates every line. Pure.
 
-export interface Sheet { topic: string; about: RegExp; lines: string }
+export interface Sheet { topic: string; about: RegExp; lines: string; uses: string }
 
-const S = (topic: string, about: RegExp, lines: string): Sheet => ({ topic, about, lines: lines.trim() })
+/** What the values a sheet needs stand for: a small model cannot tell which of three masses is M. */
+const USES: Record<string, string> = {
+  'Mesh analysis': 'V1 battery of the left mesh; R1 resistor only in the left mesh; Rs shared resistor; R2 resistor only in the right mesh; V2 battery of the right mesh',
+  'Nodal analysis': 'V1 first source and R1 the resistor between it and the node; V2 second source and R2 its resistor; R3 resistor from the node to ground',
+  'Bridge circuit': 'V battery; R1 left top; R2 left bottom; R3 right top; R4 right bottom; Rg between the midpoints',
+  'Thevenin and maximum power': 'V source; R1 in series with it; R2 the resistor the output is taken across; R3 further resistor in series with the output',
+  'Series and parallel resistors': 'V source; Ra resistor in series; R1, R2 the resistors of a parallel group (R3, R4 for a second group)',
+  'RC transient': 'V supply; R resistance; C capacitance; t the time asked about; v1 the voltage to reach; V0 voltage at the start of a discharge',
+  'RL transient': 'V supply; R resistance; L inductance; t the time asked about',
+  'Transient of a series RLC circuit': 'V dc source; R; L; C',
+  'Series ac circuit': 'V supply voltage rms; f frequency; R; L; C',
+  'Power factor correction': 'V supply; f frequency; pf1 power factor before; pf2 power factor wanted',
+  'Resonance': 'V source; R; L; C',
+  'Star load': 'VL line voltage of the supply; R and X resistance and reactance per phase, from (R + jX)',
+  'Delta load': 'VL line voltage of the supply; R and X resistance and reactance per phase, from (R + jX)',
+  'Short transmission line': 'P power delivered; VL receiving-end line voltage; pf power factor; R, X per phase',
+  'Per-unit and fault level': 'Sbase new base; Srated rating of the machine; X1 generator and X2 transformer reactance on the new base; VL line voltage at the fault',
+  'Transformer': 'S rating; V1 primary voltage; V2 secondary voltage; N2 secondary turns; f frequency; A core area; Pi iron loss; Pcu full-load copper loss; pf power factor',
+  'DC motor': 'V supply; Rf field resistance; Ra armature resistance; IL line current at the first load; N speed at that load; Ia2 armature current at the other load',
+  'DC generator': 'phi flux per pole; Z conductors; N speed in rpm; p poles; A parallel paths; Ia armature current; Ra armature resistance',
+  'Induction motor, output known': 'f supply frequency; p poles; N rotor speed; Pout shaft power delivered; Pfw friction and windage loss',
+  'Induction motor, input known': 'f supply frequency; p poles; s slip; Pin power from the supply; Ps stator losses; Pfw friction and windage loss',
+  'Synchronous machine': 'S rating; VL line voltage; pf power factor; Ra, Xs armature resistance and synchronous reactance per phase; f; p poles',
+  'Transistor with voltage-divider bias': 'VCC supply; R1 upper and R2 lower divider resistor; RC collector; RE emitter; beta; VBE',
+  'Transistor with fixed bias': 'VCC supply; RB base resistor; RC collector resistor; beta; VBE',
+  'Small-signal amplifier': 'IC collector current; VT thermal voltage; beta; RB bias network; RC collector resistor; RL load; Vin input amplitude',
+  'MOSFET bias': 'VDD supply; R1 upper and R2 lower gate resistor; RD drain; RS source; K; Vt threshold',
+  'Zener regulator': 'Vs supply; Rs series resistor; Vz zener voltage; RL load',
+  'Bridge rectifier': 'Vrms secondary voltage; f supply frequency; VD drop of one diode; RL load; C smoothing capacitor',
+  'Inverting amplifier': 'Rf feedback resistor; R1 input resistor; Vin input; Vsat supply voltage',
+  'Summing amplifier': 'Rf feedback resistor; V1 and R1, V2 and R2, V3 and R3 each input with its resistor',
+  'First-order filter': 'fc cut-off frequency; C; f the frequency asked about; Vin input amplitude',
+  'Oscillators': 'f frequency; C capacitors of the network; R1 resistor from the inverting input to ground',
+  'Buck converter': 'Vin supply; Vo output voltage; Io output current; f switching frequency; L; C',
+  'Boost converter': 'Vin supply; D duty ratio; f switching frequency; L; C; R load',
+  'Data converters': 'Vref reference; n bits; code the input code in decimal',
+  'Simply supported beam': 'L span; w uniform load; P point load and a its distance from the left support; Pc a point load at the centre; E; I',
+  'Cantilever': 'L length; w uniform load; P load at the free end; b width and h depth of the section; E',
+  'Shaft in torsion': 'P power; N speed in rpm; tau allowable shear stress; da the actual diameter used; L length; G',
+  'Principal stresses': 'sx, sy normal stresses, a compression is negative; txy shear stress',
+  'Column buckling': 'do outer and di inner diameter; Le effective length; E; FS factor of safety',
+  'Thin pressure vessel': 'p pressure; d internal diameter; t wall thickness; E; nu Poisson ratio',
+  'Reinforced concrete beam (IS 456)': 'b width; d effective depth; n number of bars; db bar diameter; fck concrete strength; fy steel strength',
+  'Earth pressure': 'H height; g unit weight of the soil; phi angle of friction; q surcharge',
+  'Triangular truss': 'W load at the apex; L length of a member; A cross-section; E',
+  'Block on an incline with a hanging mass': 'm1 block on the slope; m2 hanging mass; th angle of the slope; mu friction; s distance moved',
+  'Masses over a pulley': 'm1 heavier hanging mass; m2 lighter hanging mass; M mass of the pulley itself; r its radius; h the fall',
+  'Block on an incline': 'm block; th angle; mu friction; s distance',
+  'Projectile': 'v launch speed; th launch angle; h height of the launch point above the ground, 0 from the ground',
+  'Forced vibration': 'm mass; k stiffness; c damping; F force amplitude; w driving frequency',
+  'Damped free vibration': 'm mass; k spring stiffness; c damper',
+  'Impact and momentum': 'm1, u1 first body and its velocity; m2, u2 second body and its velocity; t duration of the impact',
+  'Rotation of a rigid body': 'm mass; k radius of gyration; T torque; t time',
+  'Pendulum': 'm bob; L length; th angle of release from the vertical',
+  'Spring launch and friction': 'm block; k spring stiffness; x compression; mu friction',
+  'Motion in a circle': 'm mass; v speed; r radius; mu friction',
+  'Otto cycle': 'r compression ratio; T1 temperature before compression; q heat added per kg; cv; ga gamma',
+  'Diesel cycle': 'r compression ratio; rc cut-off ratio; T1 temperature before compression; ga gamma',
+  'Brayton cycle': 'rp pressure ratio; T1 compressor inlet; T3 turbine inlet temperature; cp; ga gamma',
+  'Rankine cycle': 'h1 turbine inlet; h2 turbine exit; h3 leaving the condenser; v volume of the liquid; p1 high pressure; p2 condenser pressure; P net power',
+  'Refrigeration': 'Tc cold and Th hot temperature in degC, TL = Tc + 273, TH = Th + 273 in kelvin; f the actual COP as a share of Carnot; QL cooling load',
+  'Heat through a wall': 'h1 inside and h2 outside surface coefficient; L1, k1 first layer; L2, k2 second layer; Ti inside and To outside air; A area',
+  'Heat exchanger': 'mh, ch, Th1, Th2 hot fluid flow, specific heat, inlet, outlet; mc, cc, Tc1 cold fluid flow, specific heat, inlet; U',
+  'Isothermal process': 'm mass; R gas constant; T temperature; p1 first and p2 final pressure',
+  'Adiabatic process': 'T1; p1; p2; ga gamma; m; cv',
+  'Pipe flow and pumping': 'Q flow; D diameter; L length; f friction factor; nu viscosity; hs height raised; eta pump efficiency',
+  'Venturimeter': 'D1 inlet and D2 throat diameter; x manometer reading; Sm specific gravity of mercury; Cd',
+  'Open channel': 'b width; y depth; S bed slope; n Manning',
+  'Pelton wheel': 'H head; Q flow; Cv nozzle coefficient; phi speed ratio; N speed in rpm; eta efficiency',
+  'Force on a submerged surface': 'h0 depth of the top edge; b height and bw width of the plate',
+  'Stability by Routh-Hurwitz': 'a, b the two poles from (s + a)(s + b); K the gain asked about',
+  'Second-order response': 'K the number on top of G; a the number with s below',
+  'Amplitude modulation': 'Pc carrier power; fc carrier frequency; m modulation index; fm tone',
+  'Pulse code modulation': 'fm highest signal frequency; fs sampling rate; n bits; N channels',
+  'Channel capacity': 'B bandwidth; SNRdB; Rb bit rate for the levels; Rs bit rate for the smallest ratio',
+  'Transmission line, high frequency': 'Z0 line; ZL load; f; v phase velocity',
+  'Plane wave': 'f; E electric field amplitude; er, mr relative permittivity and permeability',
+  'Parallel-plate capacitor': 'A plate area; d separation; er relative permittivity; V voltage',
+  'Magnetic circuit': 'l mean length; A cross-section; mr relative permeability; N turns; I current',
+  'Charge in a magnetic field': 'q charge; m mass; v speed; B field',
+  'Refraction through a slab': 't thickness; n2 index of the glass; th1 angle to the normal',
+  'Thin lens': 'ho object height; u object distance; f focal length',
+  'Double slit': 'lam wavelength; d gap between the slits; D distance to the screen; n which fringe; n1 index of the medium',
+  'Monthly loan instalments': 'P loan; rate yearly rate; n number of monthly instalments',
+  'Equal yearly payments': 'P loan; i yearly rate; n number of years',
+  'Compound interest': 'P amount now; i rate per period; n number of periods',
+  'Equivalent annual cost': 'P first cost; AOC operating cost each year; S salvage; i rate; n years',
+  'Motion with constant acceleration': 'u starting velocity, 0 from rest; v final velocity; a acceleration, g when falling; t time; s distance',
+  'Present worth': 'P first cost; A yearly amount; n years; S salvage; i interest rate',
+  'Processor performance': 'IC instructions; fc clock; f1, c1, f2, c2, f3, c3 each share of the instructions with its cycles; mi, md instruction and data miss rates; fd share that access data; pen miss penalty; CPIb base CPI',
+  'Cache addressing': 'size of the cache; block size; ways',
+  'Subnetting': 'p0 the prefix given; ns subnets needed',
+}
+
+const S = (topic: string, about: RegExp, lines: string): Sheet => ({ topic, about, lines: lines.trim(), uses: USES[topic] ?? '' })
 
 /** Particular before general: earlier entries win a tie. */
 export const SHEETS: Sheet[] = [
@@ -30,12 +124,18 @@ Vth = V*R2/(R1 + R2) : open circuit voltage across R2 : V
 Rth = R3 + R1*R2/(R1 + R2) : resistance seen with the source shorted, R3 in series with the output : ohm
 IN = Vth/Rth : Norton current : A
 Pmax = Vth^2/(4*Rth) : maximum power, when RL = Rth : W`),
-  S('Series and parallel resistors', /\b(?:in|series|and|or) (?:series|parallel)\b|equivalent resistance|voltage divider|parallel (?:groups?|resist)/i, `
+  S('Series and parallel resistors', /\bparallel\b(?![- ]plate)|equivalent resistance/i, `
 Rp = R1*R2/(R1 + R2) : two resistors in parallel : ohm
-Req = Ra + Rp : series resistances add : ohm
+Req = Ra + Rp : series resistances add, leave Ra out when everything is in parallel : ohm
 I = V/Req : source current : A
 Vp = I*Rp : voltage across a parallel group : V
 I1 = Vp/R1 : current in one branch of the group : A
+P = V*I : total power : W`),
+  S('Resistors in series', /(?<!bias[\s\S]*)\b(?:in series|series circuit|voltage divider|divider)\b(?![\s\S]*\b(?:parallel|Hz|bias)\b)/i, `
+Rt = R1 + R2 : total resistance, add every resistor in the loop : ohm
+I = V/Rt : current, the same in every resistor : A
+V1 = I*R1 : voltage across R1 : V
+V2 = I*R2 : voltage across R2 : V
 P = V*I : total power : W`),
   S('RC transient', /(?:capacitor|\brc\b)[\s\S]*(?:charg|time constant|initially|after|switch|dischar)/i, `
 tau = R*C : time constant : s
@@ -50,7 +150,7 @@ If = V/R : final current : A
 i = If*(1 - exp(-t/tau)) : current at time t : A
 r0 = V/L : initial rate of rise of current : A/s
 W = 0.5*L*If^2 : energy stored : J`),
-  S('Transient of a series RLC circuit', /(?:rlc|(?=[\s\S]*\bl\s*=)(?=[\s\S]*\bc\s*=)|damping coefficient)[\s\S]*(?:t\s*=\s*0|switched|step|transient|damp|dc source|roots?)/i, `
+  S('Transient of a series RLC circuit', /(?:rlc|(?=[\s\S]*\bl\s*=)(?=[\s\S]*\bc\s*=)|(?<!critical )damping coefficient)(?![\s\S]*(?:spring|stiffness))[\s\S]*(?:t\s*=\s*0|switched|step|transient|damp|dc source|roots?)/i, `
 alpha = R/(2*L) : damping coefficient : rad/s
 w0 = 1/sqrt(L*C) : undamped natural frequency : rad/s
 wd = sqrt(w0^2 - alpha^2) : damped frequency, only when alpha < w0 (underdamped) : rad/s
@@ -58,7 +158,8 @@ vpk = V*(1 + exp(-alpha*pi/wd)) : peak capacitor voltage after a dc step, underd
 tp = pi/wd : time of the peak : s
 s1 = -alpha + sqrt(alpha^2 - w0^2) : first root, only when alpha > w0 (overdamped) : 1/s
 s2 = -alpha - sqrt(alpha^2 - w0^2) : second root, overdamped : 1/s
-Rc = 2*sqrt(L/C) : critical resistance : ohm`),
+Rc = 2*sqrt(L/C) : critical resistance : ohm
+if alpha < w0 | The response is underdamped: alpha is less than the natural frequency, so it oscillates while it dies away. | The response is overdamped: alpha is greater than the natural frequency, so it settles without oscillating.`),
   S('Series ac circuit', /impedance|power factor|reactance|\brlc\b|(?:coil|r\s*=|resistance)[\s\S]*\bhz\b/i, `
 XL = 2*pi*f*L : inductive reactance : ohm
 XC = 1/(2*pi*f*C) : capacitive reactance : ohm
@@ -162,11 +263,13 @@ Vth = VCC*R2/(R1 + R2) : Thevenin base voltage : V
 Rth = R1*R2/(R1 + R2) : Thevenin base resistance : ohm
 IB = (Vth - VBE)/(Rth + (beta + 1)*RE) : base current : A
 IC = beta*IB : collector current : A
-VCE = VCC - IC*RC - (beta + 1)*IB*RE : collector-emitter voltage, active region if above 0.2 V : V`),
+VCE = VCC - IC*RC - (beta + 1)*IB*RE : collector-emitter voltage, active region if above 0.2 V : V
+if VCE > 0.2 | The transistor is in the active region, because VCE is above its saturation value of about 0.2 V. | The transistor is saturated: the active-region formula gives a VCE below 0.2 V, which cannot happen.`),
   S('Transistor with fixed bias', /fixed bias|(?=[\s\S]*\bRB\b)[\s\S]*(?:β|beta|transistor)/i, `
 IB = (VCC - VBE)/RB : base current : A
 IC = beta*IB : collector current : A
 VCE = VCC - IC*RC : collector-emitter voltage, active region if above 0.2 V : V
+if VCE > 0.2 | The transistor is in the active region, because VCE is above its saturation value of about 0.2 V. | The transistor is saturated: the active-region formula gives a VCE below 0.2 V, which cannot happen.
 Isat = VCC/RC : collector saturation current, active region if IC is less : A`),
   S('Small-signal amplifier', /transconductance|small[- ]signal|voltage gain[\s\S]*(?:RC\b|collector)|rπ|r_?pi/i, `
 gm = IC/VT : transconductance : S
@@ -179,11 +282,13 @@ Vo = abs(Av)*Vin : output amplitude : V`),
 VG = VDD*R2/(R1 + R2) : gate voltage : V
 solve ID = K*(VG - ID*RS - Vt)^2 for ID : drain current in saturation, take the root with VGS > Vt : A
 VGS = VG - ID*RS : gate-source voltage : V
-VDS = VDD - ID*(RD + RS) : drain-source voltage : V`),
+VDS = VDD - ID*(RD + RS) : drain-source voltage : V
+if VDS > VGS - Vt | The MOSFET is in saturation, as assumed, because VDS is greater than VGS - Vt. | The MOSFET is not in saturation, so the assumption does not hold.`),
   S('Zener regulator', /zener/i, `
 Is = (Vs - Vz)/Rs : supply current : A
 IL = Vz/RL : load current : A
 Iz = Is - IL : zener current : A
+if Iz > 0 | The zener conducts, so the output is regulated. | The zener does not conduct, so the output is not regulated.
 Pz = Vz*Iz : zener power : W
 RLmin = Vz/Is : smallest load that still regulates (zener current zero) : ohm`),
   S('Bridge rectifier', /rectif/i, `
@@ -276,7 +381,8 @@ dd = d*(sh - nu*sl)/E : increase in diameter : m`),
 Ast = n*pi*db^2/4 : steel area, n bars of diameter db (fck and fy in MPa: M20 is 20 MPa, Fe415 is 415 MPa) : mm2
 xu = 0.87*fy*Ast/(0.36*fck*b) : neutral axis depth : mm
 xum = 0.48*d : limiting depth for Fe415 (0.53 Fe250, 0.46 Fe500) : mm
-Mu = 0.87*fy*Ast*(d - 0.42*xu) : moment of resistance when xu < xum : kN*m`),
+Mu = 0.87*fy*Ast*(d - 0.42*xu) : moment of resistance when xu < xum : kN*m
+if xu < xum | xu is less than its limit, so the section is under-reinforced and the steel yields first. | xu is greater than its limit, so the section is over-reinforced and must be redesigned.`),
   S('Earth pressure', /retaining wall|earth pressure|rankine theory/i, `
 Ka = (1 - sin(phi))/(1 + sin(phi)) : active coefficient (invert it for passive)
 pb = Ka*(g*H + q) : pressure at the base, g unit weight, q surcharge : Pa
@@ -289,6 +395,7 @@ RA = W/2 : reaction, load at the apex of a symmetric truss : N
 th = 60 deg : slope of the members, 60 deg when equilateral
 Fs = RA/sin(th) : force in a sloping member, compression : N
 Fb = RA/tan(th) : force in the bottom member, tension : N
+if RA > 0 | The sloping members are in compression and the bottom member is in tension. | The load acts upwards, so the signs are reversed.
 ss = Fs/A : stress in a sloping member : Pa
 sb = Fb/A : stress in the bottom member : Pa
 dl = Fb*L/(A*E) : extension of the bottom member : m`),
@@ -325,6 +432,7 @@ ph = atan2(2*z*r, 1 - r^2) : phase lag : deg`),
 wn = sqrt(k/m) : undamped natural frequency : rad/s
 cc = 2*sqrt(k*m) : critical damping coefficient : N*s/m
 z = c/cc : damping ratio
+if z < 1 | The damping ratio is below 1, so the system is underdamped. | The damping ratio is 1 or more, so the system does not oscillate.
 wd = wn*sqrt(1 - z^2) : damped natural frequency : rad/s
 dl = 2*pi*z/sqrt(1 - z^2) : logarithmic decrement`),
   S('Impact and momentum', /collid|collision|lock together|impact lasts|momentum/i, `
@@ -353,6 +461,7 @@ s = v^2/(2*a) : distance slid before stopping : m`),
 a = v^2/r : centripetal acceleration : m/s2
 F = m*v^2/r : force needed : N
 Fm = mu*m*g : greatest friction force : N
+if Fm > F | Friction can supply the force needed, so the car does not skid. | Friction cannot supply the force needed, so the car skids.
 vm = sqrt(mu*g*r) : maximum safe speed on the flat : m/s
 th = atan(v^2/(r*g)) : banking angle needing no friction : deg`),
   // ── Thermal ───────────────────────────────────────────────────────────────
@@ -380,7 +489,8 @@ q = h1 - h3 - wp : heat added, h3 leaving the condenser : J/kg
 eta = (wt - wp)/q : thermal efficiency : %
 m = P/(wt - wp) : steam flow for a net power P : kg/s`),
   S('Refrigeration', /refrigerat|heat pump|\bcop\b/i, `
-Tk = Tc + 273 : kelvin from degrees Celsius : K
+TL = Tc + 273 : cold temperature in kelvin : K
+TH = Th + 273 : hot temperature in kelvin : K
 COPc = TL/(TH - TL) : Carnot COP of a refrigerator, kelvin (TH/(TH - TL) for a heat pump)
 COP = f*COPc : actual COP
 W = QL/COP : power input : W
@@ -411,6 +521,7 @@ W = m*cv*(T1 - T2) : work done by the gas : J`),
   S('Pipe flow and pumping', /\bpipe\b/i, `
 V = Q/(pi*D^2/4) : velocity : m/s
 Re = V*D/nu : Reynolds number
+if Re > 4000 | The Reynolds number is above 4000, so the flow is turbulent. | The Reynolds number is below 4000, so the flow is not fully turbulent.
 hf = f*L*V^2/(2*g*D) : friction head, Darcy factor f : m
 H = hs + hf : head the pump supplies, hs lift : m
 P = 1000*g*Q*H/eta : pump power : W`),
@@ -427,7 +538,8 @@ Pw = b + 2*y : wetted perimeter : m
 Rh = A/Pw : hydraulic radius : m
 V = Rh^(2/3)*sqrt(S)/n : Manning velocity : m/s
 Q = V*A : discharge : m3/s
-Fr = V/sqrt(g*y) : Froude number, subcritical below 1`),
+Fr = V/sqrt(g*y) : Froude number, subcritical below 1
+if Fr < 1 | The Froude number is below 1, so the flow is subcritical. | The Froude number is above 1, so the flow is supercritical.`),
   S('Pelton wheel', /pelton/i, `
 Vj = Cv*sqrt(2*g*H) : jet velocity : m/s
 u = phi*Vj : bucket speed (phi*sqrt(2*g*H) if the ratio is to spouting velocity) : m/s
@@ -505,7 +617,7 @@ r = m*v/(q*B) : radius of the path : m
 T = 2*pi*m/(q*B) : period : s
 f = 1/T : cyclotron frequency : Hz
 KE = 0.5*m*v^2/1.6e-19 : kinetic energy : eV`),
-  S('Refraction through a slab', /refract|critical angle|glass slab|snell/i, `
+  S('Refraction through a slab', /(?:refract|critical angle|glass slab|snell)(?![\s\S]*(?:slit|fringe))(?<!(?:slit|fringe)[\s\S]*)/i, `
 n1 = 1 : index of the first medium, 1 for air
 th2 = asin(sin(th1)*n1/n2) : angle of refraction : deg
 v = 3e8/n2 : speed of light in the medium : m/s
@@ -514,6 +626,7 @@ thc = asin(n1/n2) : critical angle, from the denser side : deg`),
   S('Thin lens', /\blens\b|focal length/i, `
 v = u*f/(u - f) : image distance, object u outside a converging lens of focal length f : m
 m = v/u : magnification, real and inverted when u > f
+if v > 0 | The image distance is positive, so the image is real and inverted. | The image distance is negative, so the image is virtual and upright.
 hi = m*ho : image height : m
 D = 1/f : power, f in metres : 1/m`),
   S('Double slit', /double[- ]slit|fringe/i, `
@@ -522,17 +635,39 @@ y = n*lam*D/d : distance of bright fringe n : m
 th = lam/d : angular fringe width : deg
 bw = b/n1 : spacing in a medium of index n1 : m`),
   // ── Economics and computing ───────────────────────────────────────────────
-  S('Loan instalments', /loan|instal?ment|\bemi\b/i, `
+  S('Monthly loan instalments', /(?:loan|instal?ment|\bemi\b)[\s\S]*month|month[\s\S]*(?:loan|instal?ment)/i, `
 i = rate/12 : interest per month : %
 ie = (1 + i)^12 - 1 : effective annual rate : %
 A = P*i/(1 - (1 + i)^(-n)) : monthly instalment : Rs
 It = A*n - P : total interest : Rs
 I1 = P*i : interest in the first instalment : Rs`),
+  S('Equal yearly payments', /loan|instal?ment|repaid|equal (?:yearly|annual) (?:payment|amount)|capital recovery/i, `
+A = P*i/(1 - (1 + i)^(-n)) : equal payment at the end of every year : Rs
+It = A*n - P : total interest : Rs`),
+  S('Compound interest', /compound(?:ed)? interest|be worth in|future (?:worth|value)|compounded/i, `
+F = P*(1 + i)^n : future worth after n periods : Rs
+I = F - P : interest earned : Rs`),
+  S('Equivalent annual cost', /\beac\b|equivalent annual cost|operating cost/i, `
+cr = P*i/(1 - (1 + i)^(-n)) : first cost spread over the life : Rs
+sf = S*i/((1 + i)^n - 1) : salvage spread over the life, only when there is a salvage value : Rs
+EAC = cr + AOC : equivalent annual cost, less sf when there is a salvage : Rs`),
+  S('Annual worth from present worth', /annual worth[\s\S]*\bpw\b|\bpw\b[\s\S]*annual worth/i, `
+AW = PW*i/(1 - (1 + i)^(-n)) : equivalent annual worth : Rs`),
+  S('Depreciation', /depreciat|book value/i, `
+D = (P - S)/n : straight-line depreciation every year : Rs
+BV = P - t*D : book value after t years, straight line : Rs
+r = 1 - (S/P)^(1/n) : declining-balance rate : %`),
+  S('National income', /\bgdp\b|national income/i, `
+GDP = C + I + G + (X - M) : consumption, investment, government spending, exports less imports : Rs`),
+  S('Break-even', /break-?even/i, `
+Q = FC/(p - v) : break-even quantity, FC fixed cost, p price and v variable cost of one unit
+R = p*Q : revenue there : Rs`),
   S('Present worth', /present worth|net present|\bnpv\b|salvage|annual worth|interest rate/i, `
 pa = (1 - (1 + i)^(-n))/i : series present worth factor
 PWa = A*pa : present worth of the yearly amount : Rs
 PWs = S*(1 + i)^(-n) : present worth of the salvage : Rs
 NPV = PWa + PWs - P : net present worth, accept when positive : Rs
+if NPV > 0 | The net present worth is positive, so the investment is acceptable: buy it. | The net present worth is negative, so the investment should be rejected.
 AW = NPV/pa : equivalent annual worth : Rs`),
   S('Processor performance', /\bcpi\b|\bmips\b|clock cycles?|\b\d cycles?/i, `
 CPI = f1*c1 + f2*c2 + f3*c3 : average cycles per instruction, f are fractions
@@ -555,6 +690,74 @@ px = p0 + nb : new prefix length
 n = 2^nb : subnets available
 h = 2^(32 - px) - 2 : usable hosts in each
 bs = 2^(32 - px) : block size, subnet k starts at (k - 1)*bs`),
+  S('Computer networks delay', /propagation|transmission (?:delay|time)|round[- ]trip|stop[- ]and[- ]wait|link utili[sz]ation/i, `
+tt = L/R : transmission time, L bits at R bit/s : s
+tp = d/v : propagation time : s
+U = tt/(tt + 2*tp) : utilisation of stop and wait : %
+Wm = 1 + 2*tp/tt : window that keeps the link busy`),
+  S('Memory access time', /average (?:memory )?access time|hit (?:rate|ratio)|\btlb\b|page fault (?:rate|service)/i, `
+ta = h*tc + (1 - h)*tm : average access time, h hit ratio, tc time on a hit, tm total time on a miss : s
+te = (1 - p)*ma + p*pf : effective access time with page fault rate p, ma memory access, pf fault service time : s`),
+  S('Speed-up', /amdahl|speed-?up/i, `
+S = 1/((1 - f) + f/k) : overall speed-up when a share f of the work runs k times faster`),
+  S('Sampling statistics', /standard error|control (?:chart|limits)|chart limits|confidence interval/i, `
+SE = sg/sqrt(n) : standard error of the mean, sg standard deviation, n sample size
+lo = m - 3*SE : lower control limit
+hi = m + 3*SE : upper control limit
+cl = 1.96*SE : half-width of the 95% confidence interval`),
+  S('LED series resistor', /\bled\b/i, `
+R = (V - Vf)/I : series resistor, Vf forward voltage of the LED : ohm
+P = I^2*R : power in the resistor : W`),
+  S('Electrical energy', /\bkwh\b|electricity bill|energy consumed|units? of electricity/i, `
+E = P*t : energy : kWh
+cost = E*rate/3.6e6 : cost at a rate per kWh : Rs`),
+  S("Ohm's law and power", /(?:resistor|resistance|bulb|lamp|heater|cell|battery|supply|appliance)[\s\S]*(?:\d\s*(?:m?A|k?Ω|k?V|k?W|ohm)|current)/i, `
+I = V/R : current, or P/V when the power is given : A
+R = V/I : resistance, when voltage and current are given : ohm
+P = V*I : power : W`),
+  S('Motion with constant acceleration', /accelerat|from rest|\bfalls?\b|dropped|braking|comes to rest|velocity/i, `
+v = u + a*t : final velocity : m/s
+s = u*t + 0.5*a*t^2 : distance : m
+a = (v - u)/t : acceleration : m/s2
+v2 = sqrt(u^2 + 2*a*s) : velocity after a distance s : m/s`),
+  S("Newton's second law", /\bforce\b[\s\S]*\bkg\b|\bkg\b[\s\S]*\b(?:force|pushed|pulled)\b/i, `
+F = m*a : resultant force : N
+Ff = mu*m*g : friction on a level floor : N
+a = (P - Ff)/m : acceleration under a push P, leave Ff out on a smooth floor : m/s2`),
+  S('Work, energy and power', /potential energy|kinetic energy|\bwork done\b|\bpower\b[\s\S]*\b(?:lift|raise|pump|height)/i, `
+Ep = m*g*h : potential energy : J
+Ek = 0.5*m*v^2 : kinetic energy : J
+W = F*s : work done : J
+P = m*g*h/t : power to raise a mass in time t : W`),
+  S('Density and pressure', /density|pressure (?:at|on|due|exerted)|depth of|float|buoyan|hydraulic (?:press|lift|jack)/i, `
+rho = m/Vol : density : kg/m3
+p = rho*g*h : pressure at depth h in a liquid : Pa
+pa = F/A : pressure of a force on an area : Pa
+Fb = rho*Vol*g : upthrust on a volume under the liquid : N
+F2 = F1*A2/A1 : force on the larger piston of a hydraulic press : N`),
+  S('Heat and temperature change', /specific heat|latent heat|\bheat (?:needed|required|given|supplied)|raise the temperature|mixed/i, `
+Q = m*c*(T2 - T1) : heat for a temperature change : J
+Ql = m*Lh : heat for a change of state, Lh latent heat : J
+Tm = (m1*c1*Ta + m2*c2*Tb)/(m1*c1 + m2*c2) : final temperature of a mixture : degC`),
+  S('Gas laws', /\bgas\b[\s\S]*(?:pressure|volume|temperature)|ideal gas|boyle|charles/i, `
+T1k = T1 + 273 : kelvin, only when the temperature is in degrees Celsius : K
+p2 = p1*V1*T2/(V2*T1) : new pressure, kelvin temperatures : Pa
+V2 = p1*V1*T2/(p2*T1) : new volume : m3
+n = p1*V1/(8.314*T1) : amount of gas : mol`),
+  S('Waves', /wavelength|wave (?:speed|travels)|frequency of (?:the|a) (?:wave|sound|note)/i, `
+v = f*lam : wave speed : m/s
+lam = v/f : wavelength : m
+T = 1/f : period : s`),
+  S('Capacitors', /capacitors? (?:of|in|are|connected)/i, `
+Cp = C1 + C2 : capacitors in parallel : F
+Cs = C1*C2/(C1 + C2) : capacitors in series : F
+Q = C*V : charge : C
+W = 0.5*C*V^2 : energy : J`),
+  S('Stress and strain', /\b(?:rod|bar|wire)\b[\s\S]*(?:stress|strain|extension|elongat|load)/i, `
+A = pi*d^2/4 : area of a round section : m2
+s = F/A : stress : Pa
+e = s/E : strain
+dl = F*L/(A*E) : extension : m`),
 ]
 
 /** The entries for this problem, best first, no more than `max` lines long. */

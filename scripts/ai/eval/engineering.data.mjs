@@ -2,6 +2,7 @@
 // Every expected number is COMPUTED here from the givens, never typed in, so the answer key cannot drift from the question.
 //
 //   split  'tune' may be looked at while working; 'held' is only ever scored, never read for ideas
+//   'course' problems come from the app's course notes with their published answers: a check that nothing was fitted to this file
 //   want   [name, value, tolerance (relative, default 2%)] in SI units; the scorer also accepts k/M/m/µ multiples
 //   must   for derivations and comparisons: every pattern has to appear
 //   sim    what a simulation of it needs: `has` = kinds of part, `nums` = numbers from the question; absent = the engine cannot show it
@@ -316,5 +317,29 @@ tune('basic', 'What is the current through a 4 Ω resistor connected to a 12 V b
 held('basic', 'A 60 W bulb runs from a 12 V battery. Find its current and resistance.', { want: [['I', 5], ['R', 2.4]], sim: { has: ['battery', 'bulb|resistor'], nums: [12] } })
 tune('basic', 'What is the difference between ac and dc?', { must: [/direction/i], sim: { has: ['ac-source'], nums: [] } })
 held('basic', 'Explain how a simple pendulum works and what its period depends on.', { must: [/length/i, /gravity|\bg\b/i], sim: { has: ['mass', 'rope|rod', 'hinge'], nums: [] } })
+
+// ── From the app's own course notes: not written for this evaluation, answers as published there ──
+const course = (q, ...want) => add('course', 'course', q, { want: want.map((v, i) => [`r${i + 1}`, v]) })
+course('Qd = 200 − 4P and Qs = 6P − 40. Find the equilibrium price and quantity.', 24, 104)
+course('C = 800, I = 250, G = 200, X = 150, M = 200. Find GDP.', 1200)
+course('How much will Rs 5,000 be worth in 8 years at 6 % compound interest?', 7969)
+course('A Rs 500,000 loan at 12 % is repaid in 5 equal yearly payments. Find the payment.', 138705)
+course('Compute the annual worth of project A at 8 % (PW = 159.24, n = 4).', 48.08)
+course('A pump costs 18,000 and lasts 5 years with no salvage and 1,500 a year operating cost. Find the EAC at 8 %.', 6008)
+course('A single 1.5 V cell is connected across a 100 Ω resistor. Find the current, and state it in milliamperes.', 0.015)
+course('A resistor of unknown value is connected to a 9 V supply and an ammeter reads 18 mA. What is its resistance, and what power is it dissipating?', 500, 0.162)
+course('Three resistors — 1.0 kΩ, 2.0 kΩ and 3.0 kΩ — are connected in series across 12 V. Find the loop current and the voltage across the 2.0 kΩ resistor.', 0.002, 4)
+course('A 6.0 V supply drives a 1.2 kΩ resistor. Find the current and the power dissipated.', 0.005, 0.03)
+course('A 470 Ω and a 220 Ω resistor are in series across 5.0 V. Find the current and the voltage across each.', 0.00725, 3.41, 1.59)
+course('A resistor carries 250 mA with 5.0 V across it. Find its resistance and the power it dissipates, and comment on whether it is a comfortable component to use.', 20, 1.25)
+course('A 12 V supply must light an LED with a 2.0 V forward voltage at 15 mA. What series resistance is needed, what is the nearest standard value, and what current does that value actually give?', 667, 680, 0.0147)
+course("Each gate in a library switches in 1.5 ns. How long after its inputs settle is an 8-bit ripple-carry adder's result trustworthy? The delay is (2n + 1) gates.", 25.5e-9)
+course('A 32-bit ripple-carry adder, with a delay of (2n + 1) gates, is placed between two registers in a design with 1.5 ns gates. Ignoring every other delay, what is the highest clock frequency this datapath can run at?', 10.26e6)
+course('Weights have σ = 12 g. What is the standard error of the mean of 36 items?', 2)
+course('Process mean 100, σ = 6, samples of n = 9. Find the X̄ chart limits.', 94, 106)
+course('Find the sample standard deviation of 2, 4, 4, 4, 5, 5, 7, 9.', 2.138)
+course('A 9 V battery is connected to a 18 Ω bulb. How much current flows?', 0.5)
+course('Two 12 Ω bulbs are in series with a 6 V battery. What is the total resistance, and what current flows?', 24, 0.25)
+P.filter((p) => p.split === 'course').forEach((p) => { if (/Weights|EAC|GDP/.test(p.q)) p.rawUnits = true })
 
 export const PROBLEMS = P
