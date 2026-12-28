@@ -35,3 +35,4 @@ public/third-party-licenses.txt
 public/vendor/wllama/
 public/vendor/noise/
 .cache/
+/.playwright-mcp/
