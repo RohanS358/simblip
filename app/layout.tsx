@@ -206,7 +206,8 @@ export default async function RootLayout({
 
   return (
     <html lang="en" suppressHydrationWarning>
-      <body className={[
+      {/* Extensions (ColorZilla etc.) add attributes to <body> before React loads. */}
+      <body suppressHydrationWarning className={[
           jakarta.variable,
           jetbrainsMono.variable,
           roboto.variable,
