@@ -29,7 +29,9 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET' || url.origin !== location.origin) return
   if (url.pathname.startsWith('/api/')) return
 
-  if (url.pathname.startsWith('/_next/static/')) {
+  // Not on localhost: `next dev` reuses chunk URLs for new code, so a worker left over from a production run there
+  // served stale modules ("module factory is not available") even after .next was deleted.
+  if (url.pathname.startsWith('/_next/static/') && location.hostname !== 'localhost') {
     event.respondWith(
       caches.open(STATIC).then((cache) =>
         cache.match(request).then(
